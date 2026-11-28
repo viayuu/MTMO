@@ -32,6 +32,7 @@ if __name__ == "__main__":
                                                                              "OVRPB", "OVRPL", "VRPBL", "VRPBTW", "VRPLTW",
                                                                              "OVRPBL", "OVRPBTW", "OVRPLTW", "VRPBLTW", "OVRPBLTW"])
     parser.add_argument('--problem_size', type=int, default=100)
+    parser.add_argument('--mixed_sizes', action='store_true', help='sample 20–100 customers and use the training capacity from POCCO-C')
     parser.add_argument('--pomo_size', type=int, default=100, help="the number of start node, should <= problem size")
 
     # model_params

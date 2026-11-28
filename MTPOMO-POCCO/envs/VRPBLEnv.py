@@ -345,11 +345,13 @@ class VRPBLEnv:
         data = (depot_xy, node_xy, node_demand, route_limit)
         return data
 
-    def get_random_problems(self, batch_size, problem_size, normalized=True):
+    def get_random_problems(self, batch_size, problem_size, normalized=True, training_capacity=None):
         depot_xy = torch.rand(size=(batch_size, 1, 2))  # (batch, 1, 2)
         node_xy = torch.rand(size=(batch_size, problem_size, 2))  # (batch, problem, 2)
 
-        if problem_size == 20:
+        if training_capacity is not None:
+            demand_scaler = training_capacity
+        elif problem_size == 20:
             demand_scaler = 30
         elif problem_size == 50:
             demand_scaler = 40

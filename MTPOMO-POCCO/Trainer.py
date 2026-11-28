@@ -40,6 +40,8 @@ class Trainer:
         if args.checkpoint is not None:
             checkpoint_fullname = args.checkpoint
             checkpoint = torch.load(checkpoint_fullname, map_location=self.device)
+            if bool(checkpoint.get('mixed_sizes', False)) != args.mixed_sizes:
+                raise ValueError("Resume with the same fixed-size or mixed-size setting as the checkpoint.")
             self.model.load_state_dict(checkpoint['model_state_dict'], strict=True)
             self.start_epoch = 1 + checkpoint['epoch']
             self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
@@ -109,6 +111,7 @@ class Trainer:
                 checkpoint_dict = {
                     'rng_state': rng,
                     'epoch': epoch,
+                    'mixed_sizes': self.args.mixed_sizes,
                     'problem': self.args.problem,
                     'model_state_dict': self.model.state_dict(),
                     'method': 'POCCO-C',
@@ -132,8 +135,18 @@ class Trainer:
             remaining = train_num_episode - episode
             batch_size = min(self.trainer_params['train_batch_size'], remaining)
 
-            env = random.sample(self.envs, 1)[0](**self.env_params)
-            data = env.get_random_problems(batch_size, self.env_params["problem_size"])
+            size = self.env_params['problem_size']
+            capacity = None
+            if self.args.mixed_sizes:
+                # The released POCCO-C training path samples size with probability proportional
+                # to N - 19 and its get_random_problems normalizes all demands by 30.
+                size = 20 + torch.multinomial(torch.arange(1, 82, device=self.device, dtype=torch.float32), 1).item()
+                capacity = 30
+            env = random.choice(self.envs)(**dict(self.env_params, problem_size=size,
+                                                  pomo_size=min(size, self.env_params['pomo_size'])))
+            data = env.get_random_problems(batch_size, size, training_capacity=capacity)
+            if epoch == 1 and episode < 3 * self.trainer_params['train_batch_size'] and self.args.mixed_sizes:
+                print(f'POCCO-C training batch: {env.problem}, N={size}, capacity={capacity}', flush=True)
             avg_score, avg_loss = self._train_one_batch(data, env)
             # print(avg_score, avg_loss)
 

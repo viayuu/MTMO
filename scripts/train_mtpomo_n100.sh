@@ -27,6 +27,7 @@ case "$method" in
             extra=(--solving_times 20 --neighbors 20)
         elif [[ $method == POCCO ]]; then
             lr=3e-4
+            extra=(--mixed_sizes)
         fi
         python -u train.py "${common[@]}" --epochs 200 --train_episodes "$episodes" --lr "$lr" \
             --milestones 180 --gamma 0.1 --model_save_interval 1 --log_dir "$output" "${extra[@]}"
