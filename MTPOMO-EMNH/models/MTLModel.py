@@ -19,7 +19,7 @@ class MTLModel(nn.Module):
         self.device = torch.device('cuda', torch.cuda.current_device()) if 'device' not in model_params.keys() else model_params['device']
         # assert self.model_params['norm'] == "batch", "The original MTLModel implementation uses batch normalization."
 
-    def pre_forward(self, reset_state):
+    def pre_forward(self, reset_state, head_weights=None):
         depot_xy = reset_state.depot_xy
         # shape: (batch, 1, 2)
         node_xy = reset_state.node_xy
@@ -31,9 +31,12 @@ class MTLModel(nn.Module):
         node_xy_demand_tw = torch.cat((node_xy, node_demand[:, :, None], node_tw_start[:, :, None], node_tw_end[:, :, None]), dim=2)
         # shape: (batch, problem, 5)
 
-        self.encoded_nodes = self.encoder(depot_xy, node_xy_demand_tw)
+        # The parallel environments contain one copy per preference head.
+        batch_size = depot_xy.size(0) if head_weights is None else depot_xy.size(0) // len(head_weights)
+        encoded = self.encoder(depot_xy[:batch_size], node_xy_demand_tw[:batch_size])
+        self.encoded_nodes = encoded if head_weights is None else encoded.repeat(len(head_weights), 1, 1)
         # shape: (batch, problem+1, embedding)
-        self.decoder.set_kv(self.encoded_nodes)
+        self.decoder.set_kv(self.encoded_nodes, head_weights)
 
     def set_eval_type(self, eval_type):
         self.eval_type = eval_type
@@ -213,18 +216,25 @@ class MTL_Decoder(nn.Module):
 
         self.k = None  # saved key, for multi-head attention
         self.v = None  # saved value, for multi-head_attention
+        self.Wk_logit = nn.Linear(embedding_dim, embedding_dim, bias=False)
         self.single_head_key = None  # saved, for single-head attention
         # self.q1 = None  # saved q1, for multi-head attention
         # self.q2 = None  # saved q2, for multi-head attention
 
-    def set_kv(self, encoded_nodes):
+    def set_kv(self, encoded_nodes, head_weights=None):
         # encoded_nodes.shape: (batch, problem+1, embedding)
         head_num = self.model_params['head_num']
 
         self.k = reshape_by_heads(self.Wk(encoded_nodes), head_num=head_num)
         self.v = reshape_by_heads(self.Wv(encoded_nodes), head_num=head_num)
         # shape: (batch, head_num, problem+1, qkv_dim)
-        self.single_head_key = encoded_nodes.transpose(1, 2)
+        if head_weights is None:
+            projected = self.Wk_logit(encoded_nodes)
+        else:
+            head_count = head_weights.size(0)
+            grouped = encoded_nodes.unflatten(0, (head_count, -1))
+            projected = (grouped @ head_weights.transpose(-1, -2)[:, None]).flatten(0, 1)
+        self.single_head_key = projected.transpose(1, 2)
         # shape: (batch, embedding, problem+1)
 
     def set_q1(self, encoded_q1):

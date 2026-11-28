@@ -19,14 +19,14 @@ def args2dict(args):
     optimizer_params = {"optimizer": {"lr": args.lr, "weight_decay": args.weight_decay},
                         "scheduler": {"milestones": args.milestones, "gamma": args.gamma}}
     trainer_params = {"epochs": args.epochs, "train_episodes": args.train_episodes,
-                      "train_batch_size": args.train_batch_size, "validation_interval": args.validation_interval,
+                      "train_batch_size": args.train_batch_size,
                       "model_save_interval": args.model_save_interval, "checkpoint": args.checkpoint}
 
     return env_params, model_params, optimizer_params, trainer_params
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="MVMoE: Multi-Task Vehicle Routing Solver with Mixture-of-Experts")
+    parser = argparse.ArgumentParser(description="EMNH for multi-task, bi-objective vehicle routing")
     # env_params
     parser.add_argument('--problem', type=str, default="Train_ALL", choices=["Train_ALL", "CVRP", "OVRP", "VRPB", "VRPL", "VRPTW", "OVRPTW",
                                                                              "OVRPB", "OVRPL", "VRPBL", "VRPBTW", "VRPLTW",
@@ -35,7 +35,7 @@ if __name__ == "__main__":
     parser.add_argument('--pomo_size', type=int, default=100, help="the number of start node, should <= problem size")
 
     # model_params
-    parser.add_argument('--model_type', type=str, default="MOE_LIGHT", choices=["SINGLE", "MTL", "MOE", "MOE_LIGHT"])
+    parser.add_argument('--model_type', type=str, default="MTL", choices=["MTL"])
     parser.add_argument('--embedding_dim', type=int, default=128)
     parser.add_argument('--sqrt_embedding_dim', type=float, default=128**(1/2))
     parser.add_argument('--encoder_layer_num', type=int, default=6, help="the number of MHA in encoder")
@@ -55,16 +55,21 @@ if __name__ == "__main__":
 
     # optimizer_params
     parser.add_argument('--lr', type=float, default=1e-4)
-    parser.add_argument('--weight_decay', type=float, default=1e-6)
-    parser.add_argument('--milestones', type=int, nargs='+', default=[4501, ], help='when to decay lr')
+    parser.add_argument('--weight_decay', type=float, default=0.)
+    parser.add_argument('--milestones', type=int, nargs='+', default=[], help='when to decay lr')
     parser.add_argument('--gamma', type=float, default=0.1, help='new_lr = lr * gamma')
 
     # trainer_params
-    parser.add_argument('--epochs', type=int, default=5000, help="total training epochs")
-    parser.add_argument('--train_episodes', type=int, default=10000 * 2, help="the num. of training instances per epoch")
-    parser.add_argument('--train_batch_size', type=int, default=64 * 2)
-    parser.add_argument('--validation_interval', type=int, default=50)
-    parser.add_argument('--model_save_interval', type=int, default=2500)
+    parser.add_argument('--epochs', type=int, default=3000, help="total training epochs")
+    parser.add_argument('--train_episodes', type=int, default=6400, help="training instances per epoch before repeating per head")
+    parser.add_argument('--train_batch_size', type=int, default=64)
+    parser.add_argument('--mode', choices=['train', 'finetune'], default='train')
+    parser.add_argument('--inner_steps', type=int, default=100, help='inner updates per meta-update')
+    parser.add_argument('--finetune_steps', type=int, default=20, help='updates per hierarchy node')
+    parser.add_argument('--hierarchy_depth', type=int, default=6)
+    parser.add_argument('--preferences', type=int, default=101, help='number of final preference policies')
+    parser.add_argument('--run_dir', help='use this exact output folder')
+    parser.add_argument('--model_save_interval', type=int, default=20)
     parser.add_argument('--checkpoint', type=str, default=None, help="resume training")
 
     # settings (e.g., GPU)
@@ -77,7 +82,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     pp.pprint(vars(args))
     env_params, model_params, optimizer_params, trainer_params = args2dict(args)
-    seed_everything(args.seed)
+    seed_everything(args.seed + int(args.mode == 'finetune'))
 
     if args.problem == "ALL" and args.model_type == "Single":
         assert False, "Cannot solve multiple problems with Single model, please use MTL/MOE/MOE_LIGHT instead."
@@ -85,7 +90,7 @@ if __name__ == "__main__":
     # set log & gpu
     torch.set_printoptions(threshold=1000000)
     process_start_time = datetime.now(pytz.timezone("Asia/Singapore"))
-    args.log_path = os.path.join(args.log_dir, process_start_time.strftime("%Y%m%d_%H%M%S"))
+    args.log_path = args.run_dir or os.path.join(args.log_dir, process_start_time.strftime("%Y%m%d_%H%M%S"))
     print(">> Log Path: {}".format(args.log_path))
     if not os.path.exists(args.log_path):
         os.makedirs(args.log_path)
@@ -98,6 +103,9 @@ if __name__ == "__main__":
         args.device = torch.device('cpu')
         torch.set_default_tensor_type('torch.FloatTensor')
     print(">> USE_CUDA: {}, CUDA_DEVICE_NUM: {}".format(not args.no_cuda, args.gpu_id))
+
+    env_params["device"] = args.device
+    model_params["device"] = args.device
 
     # start training
     print(">> Start {} Training using {} Model ...".format(args.problem, args.model_type))

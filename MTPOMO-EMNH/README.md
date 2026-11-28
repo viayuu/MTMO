@@ -1,3 +1,25 @@
+# MTPOMO-EMNH
+
+This directory adapts the EMNH two-objective CVRP algorithm to the dense MTPOMO routing model. Run commands from this directory in the `easynco` environment. The six original training variants share an encoder and attention decoder. Each training instance is repeated for two simultaneous preference heads, which share the encoded instance and differ in the final node-key projection. The second objective is the longest vehicle route, with the return edge included only on closed routes.
+
+## Meta-training and adaptation
+
+```bash
+python train.py --run_dir results/meta
+python train.py --mode finetune --checkpoint results/meta/epoch-3000.pt --run_dir results/finetune
+python test.py --checkpoint results/finetune/adapted.pt --problem ALL --problem_size 100 --preferences 101 --output results/evaluation
+```
+
+The defaults use 64 fresh instances per inner update, 100 inner updates per meta step, weighted sums, and a linearly annealed meta step for the scoring head. Each inner update samples a training variant. The paired preferences are related by swapping components and accounting for the objective scales of this variant. A balanced greedy rollout estimates those scales on a fixed training-distribution batch for each variant. To resume, pass its meta checkpoint with `--checkpoint` to the training command and set the intended final epoch count.
+
+Fine-tuning takes 20 full-model updates per child. Six binary splits produce 64 parent initializations, which are then specialized to the 101 evenly spaced preferences. Each sibling uses the same freshly generated support batches from the training variants. The adaptation phase uses the supplied seed plus one. The bundle `adapted.pt` stores one policy per final weight and can be evaluated on any supported routing variant. Test instances never enter fine-tuning.
+
+For a small CPU run, set `--no_cuda --problem_size 20 --pomo_size 4 --train_batch_size 2 --epochs 1 --train_episodes 4 --inner_steps 2`. During adaptation use `--no_cuda --train_batch_size 2 --finetune_steps 2 --hierarchy_depth 1 --preferences 3`. The model dimensions, routing size and training task list are restored from the meta checkpoint. Match the evaluation preference grid to the saved policies.
+
+[EMNH paper, Algorithms 1–2](https://proceedings.neurips.cc/paper_files/paper/2023/file/b1efde53be364a73914f58805a001731-Paper-Conference.pdf) · [Author CVRP implementation at f5740a8](https://github.com/Bill-CJB/EMNH/blob/f5740a86a1747706efd9a85ac879e6481c30cc8b/CVRP/run.py)
+
+## Original MVMoE documentation
+
 <h1 align="center"> MVMoE: Multi-Task Vehicle Routing Solver with Mixture-of-Experts </h1>
 
 <p align="center">
