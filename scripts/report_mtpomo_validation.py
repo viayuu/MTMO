@@ -5,6 +5,10 @@ import json
 from pathlib import Path
 from statistics import mean
 
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator, PercentFormatter
 import numpy as np
 
 
@@ -36,6 +40,41 @@ def read_epoch(directory):
                          total_at_weight_1_0=front[total_index, 0], longest_at_weight_1_0=front[total_index, 1],
                          total_at_weight_0_1=front[longest_index, 0], longest_at_weight_0_1=front[longest_index, 1]))
     return rows
+
+
+def group_hv(rows, group, metric):
+    values = [r[metric] for r in rows if r['group'] == group]
+    return mean(values) if values else np.nan
+
+
+def plot_trend(epochs, destination):
+    by_step = all(rows[0]['optimizer_steps'] is not None for rows in epochs)
+    x = [rows[0]['optimizer_steps' if by_step else 'epoch'] for rows in epochs]
+    fig, panels = plt.subplots(1, 2, figsize=(9, 3.6), sharey=True, constrained_layout=True)
+    for panel, group in zip(panels, ('seen', 'unseen')):
+        for metric, label, color, marker, style in (
+                ('mean_front_hv', 'Mean-front HV', '#146476', 'o', '-'),
+                ('mean_instance_hv', 'Mean per-instance HV', '#bd5929', 'x', '--')):
+            y = [100 * group_hv(rows, group, metric) for rows in epochs]
+            panel.plot(x, y, label=label, color=color, marker=marker, linestyle=style,
+                       markersize=7, markerfacecolor='none', linewidth=1.6, clip_on=False)
+        panel.set_title(f'{group.title()} tasks')
+        panel.set_xlabel('Cumulative optimizer steps' if by_step else 'Training epoch')
+        if len(set(x)) == 1:
+            panel.set_xticks([x[0]])
+        else:
+            panel.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
+        panel.yaxis.set_major_formatter(PercentFormatter(100))
+        panel.grid(axis='y', color='#d8dde0', linewidth=.7)
+        panel.spines[['right', 'top']].set_visible(False)
+    panels[0].set_ylabel('Normalized HV')
+    low, high = panels[0].get_ylim()
+    panels[0].set_ylim(max(0, low), min(100, high))
+    handles, labels = panels[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc='outside upper center', ncol=2, frameon=False)
+    fig.savefig(destination.with_suffix('.png.tmp'), format='png', dpi=160)
+    plt.close(fig)
+    destination.with_suffix('.png.tmp').replace(destination)
 
 
 def markdown(epochs):
@@ -73,7 +112,7 @@ def markdown(epochs):
                          f"({row['total_at_weight_1_0']:.3f}, {row['longest_at_weight_1_0']:.3f}) | "
                          f"({row['total_at_weight_0_1']:.3f}, {row['longest_at_weight_0_1']:.3f}) |")
 
-    lines.extend(['', '## 历次验证', '',
+    lines.extend(['', '## 历次验证', '', '![已见与未见任务的归一化 HV 趋势](trend.png)', '',
                   '| 轮次 | 训练优化步数 | 已见平均前沿 HV | 已见逐实例 HV | 未见平均前沿 HV | 未见逐实例 HV |',
                   '|---:|---:|---:|---:|---:|---:|'])
     for rows in epochs:
@@ -81,9 +120,9 @@ def markdown(epochs):
         steps = first['optimizer_steps']
         cells = [str(first['epoch']), str(steps) if steps is not None else '—']
         for group, _ in groups:
-            subset = [r for r in rows if r['group'] == group]
             for key in ('mean_front_hv', 'mean_instance_hv'):
-                cells.append(f"{mean(r[key] for r in subset):.3%}" if subset else '—')
+                hv = group_hv(rows, group, key)
+                cells.append(f"{hv:.3%}" if np.isfinite(hv) else '—')
         lines.append('| ' + ' | '.join(cells) + ' |')
     return '\n'.join(lines) + '\n'
 
@@ -103,6 +142,7 @@ def main():
         for rows in epochs:
             writer.writerows(rows)
     csv_path.with_suffix('.csv.tmp').replace(csv_path)
+    plot_trend(epochs, root / 'trend.png')
     report = root / 'report.md'
     report.with_suffix('.md.tmp').write_text(markdown(epochs), encoding='utf-8')
     report.with_suffix('.md.tmp').replace(report)
