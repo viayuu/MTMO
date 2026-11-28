@@ -55,7 +55,9 @@ def main():
     parser.add_argument('--checkpoint-dir', type=Path, help='exact training directory containing epoch-*.pt')
     parser.add_argument('--author-data', type=Path, required=True, help='published CVRP100 testdata .pt')
     parser.add_argument('--data-root', type=Path, required=True, help='Routing-MVMoE/data for the 16-task evaluation')
-    parser.add_argument('--final', action='store_true', help='only the last checkpoint, on the assigned visible GPU')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--final', action='store_true', help='only the last checkpoint, on the assigned visible GPU')
+    mode.add_argument('--midpoint-tasks', action='store_true', help='all 16 MVMoE tasks at the midpoint, on CPU')
     args = parser.parse_args()
     root = args.method_run.resolve()
     source = args.eval_source_root.resolve()
@@ -72,15 +74,20 @@ def main():
 
     validation = root / 'paper-validation'
     validation.mkdir(parents=True, exist_ok=True)
-    log_file = validation / ('final-watch.log' if args.final else 'watch.log')
+    if args.final:
+        epochs, datasets, log_name = schedule[-1:], ('author', 'mvmoe'), 'final-watch.log'
+    elif args.midpoint_tasks:
+        epochs, datasets, log_name = [schedule[2]], ('mvmoe',), 'midpoint-watch.log'
+    else:
+        epochs, datasets, log_name = schedule[:-1], ('author',), 'watch.log'
+    log_file = validation / log_name
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s',
                         handlers=[logging.FileHandler(log_file), logging.StreamHandler()])
     device = 'cuda' if args.final else 'cpu'
     env = os.environ.copy()
     if not args.final:
         env['CUDA_VISIBLE_DEVICES'] = ''
-    epochs = schedule[-1:] if args.final else schedule[:-1]
-    logging.info('%s %s, checkpoint epochs %s, sources %s', args.method, device, epochs, source)
+    logging.info('%s %s, checkpoint epochs %s, datasets %s, sources %s', args.method, device, epochs, datasets, source)
 
     for epoch in epochs:
         logging.info('Waiting for %s epoch %d', args.method, epoch)
@@ -89,23 +96,21 @@ def main():
         directory = validation / f'epoch-{epoch:04d}'
         policy = checkpoint
         if args.method == 'EMNH':
-            if args.final:
-                policy = root / 'finetune' / 'adapted.pt'
-                logging.info('Waiting for official final adaptation at %s', policy)
-                while not policy.exists():
+            adapt = (root if args.final else directory) / 'finetune'
+            policy = adapt / 'adapted.pt'
+            if args.final or args.midpoint_tasks:
+                logging.info('Waiting for full EMNH adaptation at %s', policy)
+                while not policy.is_file():
                     time.sleep(30)
-            else:
-                adapt = directory / 'finetune'
-                policy = adapt / 'adapted.pt'
-                if not policy.is_file():
-                    logging.info('Adapting %s on CPU: depth 6, 101 weights, 20 steps per child, batch 64', checkpoint)
-                    log = adapt / 'adapt.log'
-                    command = [sys.executable, '-u', train / 'train.py', '--mode', 'finetune', '--checkpoint',
-                               checkpoint, '--run_dir', adapt, '--hierarchy_depth', 6, '--preferences', 101,
-                               '--finetune_steps', 20, '--train_batch_size', 64, '--seed', 1234, '--no_cuda']
-                    retry(lambda: run(command, log, env, [policy]), log)
+            elif not policy.is_file():
+                logging.info('Adapting %s on CPU: depth 6, 101 weights, 20 steps per child, batch 64', checkpoint)
+                log = adapt / 'adapt.log'
+                command = [sys.executable, '-u', train / 'train.py', '--mode', 'finetune', '--checkpoint',
+                           checkpoint, '--run_dir', adapt, '--hierarchy_depth', 6, '--preferences', 101,
+                           '--finetune_steps', 20, '--train_batch_size', 64, '--seed', 1234, '--no_cuda']
+                retry(lambda: run(command, log, env, [policy]), log)
 
-        for dataset in (('author', 'mvmoe') if args.final else ('author',)):
+        for dataset in datasets:
             tasks = TASKS if dataset == 'mvmoe' else ('CVRP',)
             for augmentation in (1, 8):
                 out = directory / f'a{augmentation}'
