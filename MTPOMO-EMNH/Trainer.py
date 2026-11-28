@@ -52,13 +52,13 @@ class Trainer:
         return env.get_random_problems(count, self.env_params['problem_size'])
 
     @torch.no_grad()
-    def _objective_scales(self, validation):
-        """Balanced-policy costs estimated separately for each training variant."""
+    def _objective_scales(self, batch_size):
+        """Estimate each variant's scales with sampled rollouts on fresh instances."""
         self.model.eval()
-        self.model.set_eval_type('argmax')
+        self.model.set_eval_type('softmax')
         scales = {}
-        for env, data in zip(self.envs, validation):
-            reward, _ = rollout(self.model, env, data, None)
+        for env in self.envs:
+            reward, _ = rollout(self.model, env, self._data(env, batch_size), None)
             costs = -reward
             best = costs.sum(-1).argmin(1)
             scales[env.problem] = costs[torch.arange(len(best), device=self.device), best].mean(0)
@@ -94,8 +94,6 @@ class Trainer:
         heads = torch.nn.Parameter(meta_head.detach().repeat(2, 1, 1))
         optimizer = Adam([*self.model.parameters(), heads], **self.optimizer_params)
         scheduler = MultiStepLR(optimizer, **self.scheduler_params)
-        # A small reproducible training-distribution validation batch, as in EMNH.
-        validation = [self._data(env, args.train_batch_size) for env in self.envs]
         if self.checkpoint:
             optimizer.load_state_dict(self.checkpoint['optimizer_state_dict'])
             scheduler.load_state_dict(self.checkpoint['scheduler_state_dict'])
@@ -103,13 +101,12 @@ class Trainer:
             torch.set_rng_state(self.checkpoint['torch_rng'])
             if self.device.type == 'cuda' and self.checkpoint['cuda_rng'] is not None:
                 torch.cuda.set_rng_state(self.checkpoint['cuda_rng'], self.device)
-            validation = [tuple(t.to(self.device) for t in data) for data in self.checkpoint['validation']]
 
         for epoch in range(self.epoch + 1, args.epochs + 1):
             seen = 0
             loss_sum = meta_head.new_zeros(())
             while seen < args.train_episodes:
-                scales = self._objective_scales(validation)
+                scales = self._objective_scales(args.train_batch_size)
                 base = torch.distributions.Dirichlet(meta_head.new_ones(2)).sample()
                 alpha = 1.0 - ((epoch - 1) + seen / args.train_episodes) / args.epochs
                 with torch.no_grad():
@@ -134,7 +131,7 @@ class Trainer:
                            model_params=self.model_params, env_params=self.env_params,
                            model_state_dict=self.model.state_dict(), optimizer_state_dict=optimizer.state_dict(),
                            scheduler_state_dict=scheduler.state_dict(), python_rng=random.getstate(),
-                           torch_rng=torch.get_rng_state(), validation=validation,
+                           torch_rng=torch.get_rng_state(),
                            cuda_rng=torch.cuda.get_rng_state(self.device) if self.device.type == 'cuda' else None),
                       self.output / f'epoch-{epoch}.pt')
 
@@ -143,38 +140,29 @@ class Trainer:
         if args.preferences < 2 or args.hierarchy_depth < 0 or args.finetune_steps < 1 or args.train_batch_size < 1:
             raise ValueError('Need at least two preferences, nonnegative depth, and positive steps and batch size.')
 
-        def support_set():
-            # All policies at a level see the same support set. Cycle the six training
-            # variants in shuffled order, so even short fine-tunes share exposure.
+        def adapt(parent, first_weight):
+            self.model.load_state_dict(parent)
+            optimizer = Adam(self.model.parameters(), **self.optimizer_params)
+            weights = self.model.decoder.Wk_logit.weight.new_tensor([[first_weight, 1 - first_weight]])
+            # Draw each child's own support instances across the training variants.
             order = list(self.envs)
-            batches = []
             for step in range(args.finetune_steps):
                 if step % len(order) == 0:
                     random.shuffle(order)
                 env = order[step % len(order)]
-                batches.append((env, self._data(env, args.train_batch_size)))
-            return batches
-
-        def adapt(parent, first_weight, batches):
-            self.model.load_state_dict(parent)
-            optimizer = Adam(self.model.parameters(), **self.optimizer_params)
-            weights = self.model.decoder.Wk_logit.weight.new_tensor([[first_weight, 1 - first_weight]])
-            for env, data in batches:
-                self._step(env, data, weights, optimizer)
+                self._step(env, self._data(env, args.train_batch_size), weights, optimizer)
             return _cpu_state(self.model)
 
         parents = [_cpu_state(self.model)]
         for level in range(1, args.hierarchy_depth + 1):
-            batches = support_set()
             count = 2 ** level
-            parents = [adapt(parents[i // 2], (i + 0.5) / count, batches) for i in range(count)]
+            parents = [adapt(parents[i // 2], (i + 0.5) / count) for i in range(count)]
             print(f'Adapted {count} preference intervals at level {level}', flush=True)
-        batches = support_set()
         policies = []
         for i in range(args.preferences):
             weight = i / (args.preferences - 1)
             parent_idx = min(i * len(parents) // (args.preferences - 1), len(parents) - 1)
-            policies.append(adapt(parents[parent_idx], weight, batches))
+            policies.append(adapt(parents[parent_idx], weight))
         _save(dict(method='EMNH', stage='adapted', epoch=self.epoch, problem=self.problem,
                    model_params=self.model_params, env_params=self.env_params,
                    weights=torch.linspace(0, 1, args.preferences, device='cpu'), policies=policies),
