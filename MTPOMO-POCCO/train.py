@@ -62,7 +62,7 @@ if __name__ == "__main__":
     # trainer_params
     parser.add_argument('--epochs', type=int, default=5000, help="total training epochs")
     parser.add_argument('--train_episodes', type=int, default=10000 * 2, help="the num. of training instances per epoch")
-    parser.add_argument('--train_batch_size', type=int, default=64 * 2)
+    parser.add_argument('--train_batch_size', type=int, default=64)
     parser.add_argument('--validation_interval', type=int, default=0, help="optional single endpoint check against published data; test.py evaluates the Pareto front")
     parser.add_argument('--model_save_interval', type=int, default=2500)
     parser.add_argument('--checkpoint', type=str, default=None, help="resume training")

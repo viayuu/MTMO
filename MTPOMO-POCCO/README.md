@@ -7,6 +7,8 @@ python train.py --problem Train_ALL --problem_size 100 --pomo_size 100
 python test.py --help
 ```
 
+The default training batch is 64 instances for one 24 GB RTX 4090 with 100 customers and 100 POMO starts. Use `--train_batch_size` to change it.
+
 The model uses the MTPOMO constraints and dynamic state, POCCO-C's dual attention and size encoding, and a Top-2 decoder with four feed-forward experts and one identity expert. Training uses a fresh two-dimensional positive preference per instance and all strictly ordered weighted-cost POMO pairs. The two costs are total travel distance and longest individual route length. Open variants omit the return-to-depot leg. The default uses a fixed customer count of 100 to match the other three runs. The original implementation samples a problem size per batch. [POCCO-C implementation](https://github.com/mingfan321/POCCO/tree/79fa144be4383826a359b00c45dcbe0408ad2232/POCCO-C/MOCVRP)
 
 The original MVMoE README follows.
