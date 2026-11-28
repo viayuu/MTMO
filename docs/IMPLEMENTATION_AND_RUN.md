@@ -1,4 +1,6 @@
-# MTMO 实现与完整运行
+# 首次 MTMO 实现与运行记录
+
+本文记录提交 `44cdccd` 与运行 `mtmo_n100_seed2023` 的历史配置。当前版本使用[PMOCO 对齐清单](MTMO_PMOCO_ALIGNMENT.md)及独立运行目录。
 
 2026-11-18。实施基于当前 backbone 设计，副本为 `MTMO/`；原 `Routing-MVMoE/` 与 `PMOCO/` 保留原样。
 
@@ -20,7 +22,7 @@
 
 ## 完整执行协议
 
-权威配置为 `configs/full_n100.json`：
+本次运行的冻结配置为 `runs/mtmo_n100_seed2023/protocol.json`：
 
 - 正式尺度校准：六个训练任务各256个在线实例、原MVMoE参考策略、正确路线目标，冻结后所有任务/规模共用。
 - 从头训练：N100、原六任务、5000 epochs × 20000实例 = 100,000,000实例，seed2023，全局batch128，原Adam及学习率衰减。

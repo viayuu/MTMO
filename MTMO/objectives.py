@@ -3,6 +3,11 @@
 import torch
 
 
+def tchebycheff(objectives, preference):
+    """PMOCO MOCVRP uses the zero ideal point and the original distance units."""
+    return (objectives * preference).amax(dim=-1)
+
+
 def route_objectives(depot_node_xy, selected_node_list, open_route=False, loc_scaler=None):
     """Return [total distance, longest route] for each [batch, POMO] tour.
 
@@ -55,11 +60,6 @@ class MultiObjectiveEnv:
     def __getattr__(self, name):
         return getattr(self.env, name)
 
-    def _add_objective_state(self, state):
-        state.total_distance = self.total_distance
-        state.max_route_distance = self.max_route_distance
-        return state
-
     def reset(self):
         state, reward, done = self.env.reset()
         self.total_distance = torch.zeros_like(self.env.load)
@@ -67,12 +67,7 @@ class MultiObjectiveEnv:
         self.max_route_distance = torch.zeros_like(self.env.load)
         self.original_reward = None
         self.objectives = None
-        self._add_objective_state(self.env.step_state)
-        return self._add_objective_state(state), reward, done
-
-    def pre_step(self):
-        state, reward, done = self.env.pre_step()
-        return self._add_objective_state(state), reward, done
+        return state, reward, done
 
     def step(self, selected):
         if self.check_feasibility:
@@ -94,7 +89,6 @@ class MultiObjectiveEnv:
         self.route_distance = self.route_distance + edge
         self.max_route_distance = torch.maximum(self.max_route_distance, self.route_distance)
         self.route_distance = self.route_distance.masked_fill(selected == 0, 0)
-        self._add_objective_state(state)
         if done:
             self.original_reward = reward
             self.objectives = torch.stack((self.total_distance, self.max_route_distance), dim=2)

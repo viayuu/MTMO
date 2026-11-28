@@ -6,9 +6,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from models import MOEModel
-from objectives import MultiObjectiveEnv, route_objectives
-from utils import get_env, seed_everything
+from benchmark import (SOURCE_ROOT, PMOCOEnv, checkpoint_path, endpoint_only, evaluation_cases,
+                       load_policy, shared_cvrp)
+from objectives import MultiObjectiveEnv, route_objectives, tchebycheff
+from utils import get_env, get_opt_sol_path, load_dataset, seed_everything
 
 
 def nondominated_mask(points):
@@ -32,12 +33,9 @@ def hypervolume(points, reference):
     return float(volume)
 
 
-def best_candidates(objectives, pref, scales):
-    cost = (objectives / scales * pref).amax(-1)
-    mask = cost == cost.amin(1, keepdim=True)
-    first = objectives[..., 0].masked_fill(~mask, float('inf'))
-    mask = mask & (first == first.amin(1, keepdim=True))
-    return objectives[..., 1].masked_fill(~mask, float('inf')).argmin(1)
+def best_candidates(objectives, pref):
+    # Argmin returns the first tie in augmentation-major, then POMO order.
+    return tchebycheff(objectives, pref).argmin(dim=1)
 
 
 def file_sha256(path):
@@ -57,137 +55,145 @@ def atomic_json(path, value):
 
 
 class Tester:
-    def __init__(self, args, **unused):
+    def __init__(self, args):
         self.args, self.device = args, args.device
-        self.checkpoint = torch.load(args.checkpoint, map_location=self.device, weights_only=False)
-        self.params = dict(self.checkpoint['model_params'])
-        self.params.update(device=self.device, eval_type='argmax')
-        self.scales = torch.as_tensor(self.checkpoint['scales_data']['scales'], device=self.device)
-        self.params['objective_scales'] = self.scales.tolist()
-        self.model = MOEModel(**self.params).to(self.device)
-        self.model.load_state_dict(self.checkpoint['model_state_dict'], strict=True)
-        self.model.eval()
-        self.model.set_eval_type('argmax')
-        self.preferences = torch.stack((torch.linspace(1, 0, args.preferences, device=self.device),
-                                        torch.linspace(0, 1, args.preferences, device=self.device)), 1)
         self.output = Path(args.output)
-        self.output.mkdir(parents=True, exist_ok=True)
-        self.checkpoint_hash = file_sha256(args.checkpoint)
-        root = Path(__file__).resolve().parent
-        self.source_hashes = {str(path.relative_to(root)): file_sha256(path)
-                              for path in sorted(root.rglob('*.py'))
-                              if '__pycache__' not in path.parts and 'tests' not in path.parts}
+        self.method = args.method
+        code = Path(__file__).resolve().parent
+        sources = list(code.glob('*.py')) + list((code / 'envs').glob('*.py')) + list((code / 'models').glob('*.py'))
+        if self.method == 'pmoco':
+            author = SOURCE_ROOT / 'PMOCO/MOCVRP'
+            sources += [author / 'MOCVRProblemDef.py', author / 'POMO/MOCVRPEnv.py', author / 'POMO/MOCVRPModel.py']
+        elif self.method == 'mvmoe':
+            sources += list((SOURCE_ROOT / 'Routing-MVMoE/models').glob('*.py'))
+        self.source_hashes = {str(p.relative_to(SOURCE_ROOT)): file_sha256(p) for p in sources}
+        self.loaded_path = None
+        step = torch.linspace(0, 1, args.preferences, device=self.device)
+        self.preferences = torch.stack((1 - step, step), dim=1)
 
     def run(self):
-        cases = [(n, cls) for n in self.args.problem_sizes for cls in get_env(self.args.problem)]
-        results = []
-        for index, (n, env_class) in enumerate(cases):
-            if index % self.args.num_shards == self.args.shard_index:
-                results.append(self._test_case(n, env_class))
-        atomic_json(self.output / f'summary-shard-{self.args.shard_index}.json', results)
-        return results
+        cases = list(evaluation_cases(self.method, self.args.problem, self.args.problem_sizes, self.args.dataset))
+        if not cases:
+            raise ValueError('No published test set for this method, task, dataset and size')
+        rows = []
+        # The same task/size runs on the same GPU for every method and augmentation.
+        all_cases = evaluation_cases('mtmo', self.args.problem, self.args.problem_sizes, self.args.dataset)
+        shard = {case: idx % self.args.num_shards for idx, case in enumerate(all_cases)}
+        for case in cases:
+            if shard[case] == self.args.shard_index:
+                rows.append(self._test_case(*case))
+        return rows
 
     @torch.no_grad()
-    def _test_case(self, n, env_class):
-        base = env_class(problem_size=n, pomo_size=n, device=self.device)
-        name = base.problem
-        data_path = Path(self.args.data_root) / name / f'{name.lower()}{n}_uniform.pkl'
-        data_hash = file_sha256(data_path)
-        result_path = self.output / f'{name}_n{n}.npz'
-        metadata_path = self.output / f'{name}_n{n}.json'
-        if result_path.exists() and metadata_path.exists() and not self.args.overwrite:
-            previous = json.loads(metadata_path.read_text())
-            expected = (self.checkpoint_hash, self.args.test_episodes, self.args.preferences,
-                        self.args.aug_factor, self.args.seed, self.args.audit_routes)
-            actual = (previous['checkpoint_sha256'], previous['instances'], previous['preferences'],
-                      previous['augmentation'], previous['seed'], previous['audit_routes'])
-            if expected != actual or file_sha256(result_path) != previous['result_sha256']:
-                raise ValueError(f'Result configuration/checksum mismatch: {metadata_path}')
-            if previous.get('data_sha256') != data_hash or previous.get('evaluation_sources') != self.source_hashes:
-                raise ValueError(f'Result data/source provenance mismatch: {metadata_path}; use --overwrite intentionally')
-            print(f'Already complete: {name} n={n}', flush=True)
-            return previous
-        seed_everything(self.args.seed + n * 100 + list(get_env('ALL')).index(env_class))
-        data = base.load_dataset(str(data_path), num_samples=self.args.test_episodes)
-        actual_count = data[0].size(0)
-        if actual_count != self.args.test_episodes:
-            raise ValueError(f'Expected {self.args.test_episodes} instances, got {actual_count}: {data_path}')
-        for xy in data[:2]:
-            if not torch.isfinite(xy).all() or (xy < 0).any() or (xy > 1).any():
-                raise ValueError('Geometric HV reference requires unit-square coordinates: ' + str(data_path))
-        k, max_steps = self.args.preferences, 2 * n + 2
-        all_objectives = np.empty((actual_count, k, 2), dtype=np.float32)
-        all_routes = np.zeros((actual_count, k, max_steps), dtype=np.uint16)
-        all_lengths = np.zeros((actual_count, k), dtype=np.int32)
-        started = time.time()
-        for offset in range(0, actual_count, self.args.test_batch_size):
-            count = min(self.args.test_batch_size, actual_count - offset)
-            batch = tuple(x[offset:offset + count] for x in data)
-            for pref_index, pref in enumerate(self.preferences):
-                env = MultiObjectiveEnv(env_class(problem_size=n, pomo_size=n, device=self.device))
-                env.load_problems(count, problems=batch, aug_factor=self.args.aug_factor)
-                reset_state, _, _ = env.reset()
-                self.model.assign(pref)
-                self.model.pre_forward(reset_state)
+    def _test_case(self, dataset, name, n):
+        args = self.args
+        env_class = get_env(name)[0]
+        count = args.test_episodes
+        if dataset == 'pmoco':
+            data_path, data = shared_cvrp(self.output / 'instances', n, count, args.seed)
+        else:
+            data_path = Path(args.data_root) / name / f'{name.lower()}{n}_uniform.pkl'
+            reader = env_class(problem_size=n, pomo_size=n, device=self.device)
+            data = reader.load_dataset(str(data_path), num_samples=count)
+        if data[0].size(0) != count:
+            raise ValueError(f'Expected {count} instances in {data_path}')
+        data = tuple(t.to(self.device) for t in data)
+        assets_root = Path(args.assets_root).resolve()
+        path = checkpoint_path(self.method, n, assets_root, args.checkpoint)
+        if path != self.loaded_path:
+            self.model, self.epoch, self.training_size = load_policy(self.method, path, self.device)
+            if self.training_size is None and self.method != 'mtmo':
+                if path == checkpoint_path(self.method, n, assets_root):
+                    self.training_size = n if self.method == 'pmoco' else 100
+            self.loaded_path, self.checkpoint_hash = path, file_sha256(path)
+        prefs = self.preferences[:1] if endpoint_only(self.method, dataset, name, n) else self.preferences
+        k, max_steps = len(prefs), 2 * n + 2
+        dest = self.output / self.method / dataset / f'aug{args.aug_factor}'
+        dest.mkdir(parents=True, exist_ok=True)
+        result = dest / f'{name}_n{n}.npz'
+        metadata = result.with_suffix('.json')
+        signature = dict(method=self.method, dataset=dataset, problem=name, problem_size=n, instances=count,
+                         preferences=k, augmentation=args.aug_factor, seed=args.seed, audit_routes=args.audit_routes,
+                         checkpoint_sha256=self.checkpoint_hash, data_sha256=file_sha256(data_path),
+                         evaluation_sources=self.source_hashes)
+        if metadata.exists() and result.exists() and not args.overwrite:
+            saved = json.loads(metadata.read_text())
+            if any(saved.get(key) != value for key, value in signature.items()) or saved['result_sha256'] != file_sha256(result):
+                raise ValueError(f'Different evaluation at {result}. Use another output or --overwrite.')
+            return saved
+
+        seed_everything(args.seed + n)
+        objectives = np.empty((count, k, 2), dtype=np.float32)
+        routes = np.zeros((count, k, max_steps), dtype=np.uint16)
+        lengths = np.empty((count, k), dtype=np.int32)
+        elapsed = 0.
+        for offset in range(0, count, args.test_batch_size):
+            batch = tuple(x[offset:offset + args.test_batch_size] for x in data)
+            batch_count = len(batch[0])
+            xy = torch.cat(batch[:2], dim=1)
+            for i, pref in enumerate(prefs):
+                if self.device.type == 'cuda':
+                    torch.cuda.synchronize(self.device)
+                start = time.perf_counter()
+                if self.method == 'pmoco':
+                    env = PMOCOEnv(problem_size=n, pomo_size=n)
+                else:
+                    env = MultiObjectiveEnv(env_class(problem_size=n, pomo_size=n, device=self.device))
+                env.load_problems(batch_count, problems=batch, aug_factor=args.aug_factor)
+                reset, _, _ = env.reset()
+                if self.method != 'mvmoe':
+                    self.model.decoder.assign(pref)
+                self.model.pre_forward(reset)
                 state, reward, done = env.pre_step()
-                steps = 0
                 while not done:
                     selected, _ = self.model(state)
-                    if not torch.isfinite(state.ninf_mask.gather(2, selected[..., None])).all():
-                        raise RuntimeError(f'Invalid masked action: {name} step={steps}')
                     state, reward, done = env.step(selected)
-                    steps += 1
-                    if steps > max_steps:
-                        raise RuntimeError(f'Non-terminating rollout: {name}')
+                steps = env.selected_node_list.size(-1)
                 group = env.pomo_size
-                costs = (-reward).reshape(self.args.aug_factor, count, group, 2)
-                costs = costs.permute(1, 0, 2, 3).reshape(count, -1, 2)
-                selected_index = best_candidates(costs, pref, self.scales)
-                seq = env.selected_node_list.reshape(self.args.aug_factor, count, group, steps)
-                seq = seq.permute(1, 0, 2, 3).reshape(count, -1, steps)
-                route = seq[torch.arange(count, device=self.device), selected_index]
-                chosen = costs[torch.arange(count, device=self.device), selected_index]
-                original_xy = torch.cat((batch[0], batch[1]), 1)
-                canonical = route_objectives(original_xy, route[:, None], name.startswith('O'))[:, 0]
+                # Each (augmentation, POMO start) has one route and one pair of true costs.
+                costs = (-reward).reshape(args.aug_factor, batch_count, group, 2).transpose(0, 1).reshape(batch_count, -1, 2)
+                seq = env.selected_node_list.reshape(args.aug_factor, batch_count, group, steps)
+                seq = seq.transpose(0, 1).reshape(batch_count, -1, steps)
+                best = best_candidates(costs, pref)
+                rows = torch.arange(batch_count, device=self.device)
+                route, chosen = seq[rows, best], costs[rows, best]
+                if self.device.type == 'cuda':
+                    torch.cuda.synchronize(self.device)
+                elapsed += time.perf_counter() - start
+                canonical = route_objectives(xy, route[:, None], name.startswith('O'))[:, 0]
                 torch.testing.assert_close(chosen, canonical, atol=5e-4, rtol=2e-5)
-                all_objectives[offset:offset + count, pref_index] = canonical.cpu().numpy()
-                all_routes[offset:offset + count, pref_index, :steps] = route.cpu().numpy().astype(np.uint16)
-                all_lengths[offset:offset + count, pref_index] = steps
-            print(f'{name} n={n}: {offset + count}/{actual_count}; {time.time()-started:.1f}s', flush=True)
-        if self.args.audit_routes:
-            self._audit(env_class, n, data, all_routes, all_objectives)
-        nondominated = np.stack([nondominated_mask(x) for x in all_objectives])
-        reference = np.array([2 * n * np.sqrt(2) + 1e-5, (n + 1) * np.sqrt(2) + 1e-5])
-        hv = np.array([hypervolume(x, reference) for x in all_objectives])
-        temp = result_path.with_suffix('.tmp.npz')
-        np.savez_compressed(temp, objectives=all_objectives, preferences=self.preferences.cpu().numpy(),
-                            routes=all_routes, route_lengths=all_lengths, nondominated=nondominated,
-                            hypervolume=hv, hv_reference=reference)
-        temp.replace(result_path)
-        summary = dict(problem=name, problem_size=n, instances=actual_count, preferences=k,
-                       augmentation=self.args.aug_factor, seed=self.args.seed,
-                       checkpoint=str(Path(self.args.checkpoint).resolve()), checkpoint_sha256=self.checkpoint_hash,
-                       checkpoint_epoch=self.checkpoint['epoch'], data_path=str(data_path.resolve()),
-                       data_sha256=data_hash, evaluation_sources=self.source_hashes, scales=self.scales.tolist(),
-                       train_tasks=['CVRP', 'OVRP', 'VRPB', 'VRPL', 'VRPTW', 'OVRPTW'],
-                       training_size=self.checkpoint['env_params']['problem_size'],
-                       hypervolume_mean=float(hv.mean()), hypervolume_ratio_mean=float((hv/reference.prod()).mean()),
-                       hv_reference=reference.tolist(), hv_reference_policy='unit_square_geometric_upper_bound',
-                       unique_nondominated_mean=float(np.mean([len(np.unique(x[m], axis=0))
-                                                             for x, m in zip(all_objectives, nondominated)])),
-                       endpoint_total=all_objectives[:, 0].mean(0).tolist(),
-                       endpoint_longest=all_objectives[:, -1].mean(0).tolist(),
-                       audit_routes=self.args.audit_routes, feasible_fraction=1.0,
-                       elapsed_seconds=time.time()-started, result_sha256=file_sha256(result_path))
-        atomic_json(metadata_path, summary)
-        return summary
+                objectives[offset:offset + batch_count, i] = canonical.cpu().numpy()
+                routes[offset:offset + batch_count, i, :steps] = route.cpu().numpy()
+                lengths[offset:offset + batch_count, i] = steps
+            print(f'{self.method} {dataset} {name}{n} aug{args.aug_factor}: {offset + batch_count}/{count}', flush=True)
+        if args.audit_routes:
+            self._audit(env_class, n, data, routes, objectives)
+        temp = result.with_suffix('.tmp.npz')
+        np.savez_compressed(temp, objectives=objectives, preferences=prefs.cpu().numpy(), routes=routes,
+                            route_lengths=lengths,
+                            nondominated=np.stack([nondominated_mask(points) for points in objectives]))
+        temp.replace(result)
+        row = dict(signature, data_path=str(data_path.resolve()), checkpoint=str(path), checkpoint_epoch=self.epoch,
+                   training_size=self.training_size,
+                   device=torch.cuda.get_device_name(self.device) if self.device.type == 'cuda' else 'cpu',
+                   elapsed_seconds=elapsed, result_sha256=file_sha256(result))
+        if dataset == 'mvmoe' and n in (50, 100):
+            reference = Path(get_opt_sol_path(str(data_path.parent), name, n))
+            if reference.is_file():
+                paired = np.array([item[0] for item in load_dataset(str(reference), disable_print=True)[:count]])
+                if len(paired) != count:
+                    raise ValueError(f'Expected {count} paired solver distances in {reference}')
+                row['solver_reference'] = reference.name
+                row['solver_distance_gap_pct'] = float(((objectives[:, 0, 0] / paired - 1) * 100).mean())
+        atomic_json(metadata, row)
+        return row
 
     @torch.no_grad()
     def _audit(self, env_class, n, data, routes, expected):
         flat_routes, flat_expected = routes.reshape(-1, routes.shape[-1]), expected.reshape(-1, 2)
         for offset in range(0, len(flat_routes), self.args.audit_batch_size):
             count = min(self.args.audit_batch_size, len(flat_routes) - offset)
-            indices = torch.arange(offset, offset + count, device=self.device) // self.args.preferences
+            indices = torch.arange(offset, offset + count, device=self.device) // routes.shape[1]
             batch = tuple(x[indices] for x in data)
             env = MultiObjectiveEnv(env_class(problem_size=n, pomo_size=1, device=self.device))
             env.load_problems(count, problems=batch, aug_factor=1)

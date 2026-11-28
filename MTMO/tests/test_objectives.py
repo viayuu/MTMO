@@ -48,13 +48,13 @@ class RouteObjectivesTest(unittest.TestCase):
             env.load_problems(1, problems=data)
             env.reset()
             state, _, _ = env.pre_step()
-            self.assertEqual(state.total_distance.item(), 0)
+            self.assertEqual(env.total_distance.item(), 0)
             for node in self.sequence[0, 0]:
                 state, reward, done = env.step(node.reshape(1, 1))
             self.assertTrue(done)
             torch.testing.assert_close(-reward, torch.tensor([[expected]]))
-            torch.testing.assert_close(state.total_distance, torch.tensor([[expected[0]]]))
-            torch.testing.assert_close(state.max_route_distance, torch.tensor([[expected[1]]]))
+            torch.testing.assert_close(env.total_distance, torch.tensor([[expected[0]]]))
+            torch.testing.assert_close(env.max_route_distance, torch.tensor([[expected[1]]]))
 
     def test_all_sixteen_original_environments(self):
         torch.manual_seed(321)

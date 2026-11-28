@@ -9,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--run_dir', default='runs/mtmo_n100_seed2023')
+parser.add_argument('--run_dir', default='runs/mtmo_pmoco_n100_seed2023')
 parser.add_argument('--max_attempts', type=int, default=3)
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
@@ -27,7 +27,11 @@ for attempt in range(1, args.max_attempts + 1):
     if result.returncode == 0:
         break
     snippets = []
-    for path in [run / f'pipeline-attempt-{attempt}.log', run / 'training.log', run / 'calibration.log']:
+    logs = [run / f'pipeline-attempt-{attempt}.log', run / 'training.log',
+            *sorted((run / 'evaluation').glob('shard-*.log'))]
+    if (run / 'calibration.log').exists():
+        logs.append(run / 'calibration.log')
+    for path in logs:
         if path.exists():
             with path.open('rb') as f:
                 f.seek(0, 2); length = f.tell(); f.seek(max(0, length - 24000))

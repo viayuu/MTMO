@@ -133,4 +133,4 @@ year        ={2024}
 
 ## MTMO development copy
 
-This directory was copied unchanged and committed before adaptation (baseline cbd9a1c). The conditional MoE backbone, objectives, calibration, distributed trainer, and evaluator are implemented here. See [implementation and run protocol](../docs/IMPLEMENTATION_AND_RUN.md) and [current design](../docs/MTMO_BACKBONE_PLAN.md). Original author repositories remain in the parent workspace for comparison.
+本目录从作者固定版本 `af29e5a` 复制。当前 MTMO 使用 MVMoE/4E 编码器及四专家 Top2 路由。PMOCO 超网络按偏好生成解码器 Q/K/V 及专家矩阵，每个专家独立学习跨偏好共享的偏置。回报采用原始距离上的 Tchebycheff，评测采用总距离和真实最长单车距离。[实现对应关系](../docs/MTMO_PMOCO_ALIGNMENT.md) · [运行配置](../configs/full_n100.json)

@@ -1,5 +1,4 @@
 import argparse
-import json
 import os
 import pprint as pp
 from datetime import datetime, timedelta
@@ -18,9 +17,6 @@ PROBLEMS = ['Train_ALL', 'CVRP', 'OVRP', 'VRPB', 'VRPL', 'VRPTW', 'OVRPTW',
 
 
 def args2dict(args):
-    scales = json.loads(Path(args.scales).read_text())['scales']
-    if len(scales) != 2 or not all(float(x) > 0 for x in scales):
-        raise ValueError('The fixed calibration file must contain two positive scales')
     env_params = {'problem_size': args.problem_size, 'pomo_size': args.pomo_size, 'device': args.device}
     model_params = {'embedding_dim': args.embedding_dim, 'sqrt_embedding_dim': args.embedding_dim ** 0.5,
                     'encoder_layer_num': args.encoder_layer_num, 'decoder_layer_num': args.decoder_layer_num,
@@ -28,7 +24,7 @@ def args2dict(args):
                     'ff_hidden_dim': args.ff_hidden_dim, 'num_experts': args.num_experts, 'eval_type': args.eval_type,
                     'norm': args.norm, 'norm_loc': args.norm_loc, 'expert_loc': args.expert_loc, 'problem': args.problem,
                     'topk': args.topk, 'routing_level': args.routing_level, 'routing_method': args.routing_method,
-                    'device': args.device, 'objective_scales': scales}
+                    'device': args.device}
     optimizer_params = {'optimizer': {'lr': args.lr, 'weight_decay': args.weight_decay},
                         'scheduler': {'milestones': args.milestones, 'gamma': args.gamma}}
     trainer_params = {'epochs': args.epochs, 'train_episodes': args.train_episodes,
@@ -70,7 +66,6 @@ def get_parser():
     parser.add_argument('--save_interval', '--model_save_interval', dest='save_interval', type=int, default=100)
     parser.add_argument('--step_log_interval', type=int, default=10)
     parser.add_argument('--checkpoint', default=None, help='Exact optimizer/model/RNG resume checkpoint')
-    parser.add_argument('--scales', required=True, help='Frozen training-task calibration JSON')
     parser.add_argument('--run_dir', default=None)
     parser.add_argument('--log_dir', default='./results')
     parser.add_argument('--seed', type=int, default=2023)
@@ -112,7 +107,6 @@ def main():
         args.log_path = str(Path(args.checkpoint).resolve().parent)
     else:
         args.log_path = str((Path(args.log_dir) / datetime.now().strftime('%Y%m%d_%H%M%S')).resolve())
-    args.scales = str(Path(args.scales).resolve())
     env_params, model_params, optimizer_params, trainer_params = args2dict(args)
     if args.world_size > 1:
         dist.init_process_group(backend='nccl' if use_cuda else 'gloo', timeout=timedelta(minutes=30))

@@ -2,7 +2,7 @@
 
 MVMoE 与 PMOCO 的研究初始化工作区。两个项目的作者源码按下列提交原样保存；新增的下载工具、来源清单与说明位于仓库根目录和 `downloads/`。
 
-`MTMO/` 是从 `Routing-MVMoE/` 复制的开发副本：先保存未经改动的副本提交，再在该目录实现多目标多任务融合。原始两个项目继续保留供对照。当前方案见 [backbone 设计](docs/MTMO_BACKBONE_PLAN.md)。
+`MTMO/` 是从 `Routing-MVMoE/` 复制的开发副本：先保存未经改动的副本提交，再在该目录实现多目标多任务融合。原始两个项目继续保留供对照。当前实现及与两篇原作的对应关系见[实施清单](docs/MTMO_PMOCO_ALIGNMENT.md)。
 
 | 项目 | 上游来源 | 固定提交 |
 | --- | --- | --- |
@@ -35,6 +35,8 @@ MVMoE 官方仓库包含 48 个合成数据集、83 个基线结果文件、CVRP
 
 原项目的使用和引用方式见各自的 README；原始 MIT 许可证分别保存在 [Routing-MVMoE/LICENSE](Routing-MVMoE/LICENSE) 与 [PMOCO/LICENSE](PMOCO/LICENSE)。
 
-## MTMO backbone execution
+## MTMO 训练与评测入口
 
-Implementation and validation: [run protocol](docs/IMPLEMENTATION_AND_RUN.md). Full-budget configuration: [full_n100.json](configs/full_n100.json). Launch with `python scripts/supervise_mtmo.py`; inspect progress using `python scripts/mtmo_status.py`. Large run artifacts stay local under ignored `runs/`.
+当前实现以 MVMoE/4E 为主干，使用 PMOCO 的偏好条件解码器和原始 Tchebycheff 回报。主实验预设为 6 个训练任务、N=100、全局 batch 128。评测按同题、每组 200 个实例及 101 个偏好汇总，两种增强单独报告。[实施清单](docs/MTMO_PMOCO_ALIGNMENT.md) · [运行配置](configs/full_n100.json)
+
+完整入口为 `bash scripts/run_full_mtmo.sh`，默认目录为 `runs/mtmo_pmoco_n100_seed2023`。脚本使用可见的一或两张 GPU，双卡平分全局 batch。单独入口为 `MTMO/train.py` 和 `MTMO/test.py`。旧版运行记录见[首次实现与训练协议](docs/IMPLEMENTATION_AND_RUN.md)。

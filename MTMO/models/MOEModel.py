@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 # from tutel import moe as tutel_moe
-from .MOELayer import MoE
+from .MOELayer import ConditionalLinear, MoE
 
 __all__ = ['MOEModel']
 
@@ -23,20 +23,6 @@ class MOEModel(nn.Module):
         self.encoder = MTL_Encoder(**model_params)
         self.decoder = MTL_Decoder(**model_params)
         self.encoded_nodes = None  # shape: (batch, problem+1, EMBEDDING_DIM)
-        device = model_params.get('device')
-        if device is None:
-            device = torch.device('cuda', torch.cuda.current_device()) if torch.cuda.is_available() else 'cpu'
-        self.device = torch.device(device)
-        scales = torch.as_tensor(model_params.get('objective_scales', [1., 1.]), dtype=torch.float32)
-        if scales.shape != (2,) or not torch.isfinite(scales).all() or not (scales > 0).all():
-            raise ValueError("objective_scales must contain two finite positive values")
-        self.register_buffer('objective_scales', scales.clone())
-
-    def set_objective_scales(self, scales):
-        scales = torch.as_tensor(scales, device=self.objective_scales.device, dtype=self.objective_scales.dtype)
-        if scales.shape != (2,) or not torch.isfinite(scales).all() or not (scales > 0).all():
-            raise ValueError("objective_scales must contain two finite positive values")
-        self.objective_scales.copy_(scales)
 
     def assign(self, pref):
         self.decoder.assign(pref)
@@ -92,10 +78,8 @@ class MOEModel(nn.Module):
         else:
             encoded_last_node = _get_encoding(self.encoded_nodes, state.current_node)
             # shape: (batch, pomo, embedding)
-            attr = torch.cat((state.load[:, :, None], state.current_time[:, :, None], state.length[:, :, None], state.open[:, :, None],
-                              (state.total_distance / self.objective_scales[0])[:, :, None],
-                              (state.max_route_distance / self.objective_scales[1])[:, :, None]), dim=2)
-            # shape: (batch, pomo, 6)
+            attr = torch.cat((state.load[:, :, None], state.current_time[:, :, None], state.length[:, :, None], state.open[:, :, None]), dim=2)
+            # shape: (batch, pomo, 4)
             probs, moe_loss = self.decoder(encoded_last_node, attr, ninf_mask=state.ninf_mask)
             self.aux_loss += moe_loss
             # shape: (batch, pomo, problem+1)
@@ -266,66 +250,49 @@ class MTL_Decoder(nn.Module):
         embedding_dim = self.model_params['embedding_dim']
         head_num = self.model_params['head_num']
         qkv_dim = self.model_params['qkv_dim']
-        projection_dim = head_num * qkv_dim
-        self.num_output_experts = self.model_params['num_experts'] if (
-            self.model_params['num_experts'] > 1 and 'Dec' in self.model_params['expert_loc']) else 1
 
-        # PMOCO parameter compression, with the paper's nonlinear 128-wide trunk.
+        self.projection_dim = head_num * qkv_dim
+        has_experts = model_params['num_experts'] > 1 and 'Dec' in model_params['expert_loc']
+        num_outputs = model_params['num_experts'] if has_experts else 1
         self.hyper_fc1 = nn.Linear(2, 128)
         self.hyper_fc2 = nn.Linear(128, 128)
-        self.hyper_fc3 = nn.Linear(128, 2 * (3 + self.num_output_experts))
-        self.hyper_Wq_last = nn.Linear(2, projection_dim * (embedding_dim + 6), bias=False)
-        self.hyper_Wk = nn.Linear(2, projection_dim * embedding_dim, bias=False)
-        self.hyper_Wv = nn.Linear(2, projection_dim * embedding_dim, bias=False)
-        self.hyper_multi_head_combine = nn.ModuleList([
-            nn.Linear(2, embedding_dim * projection_dim + embedding_dim, bias=False)
-            for _ in range(self.num_output_experts)])
+        self.hyper_fc3 = nn.Linear(128, 2 * (3 + num_outputs))
+        self.hyper_Wq_last = nn.Linear(2, self.projection_dim * (embedding_dim + 4), bias=False)
+        self.hyper_Wk = nn.Linear(2, self.projection_dim * embedding_dim, bias=False)
+        self.hyper_Wv = nn.Linear(2, self.projection_dim * embedding_dim, bias=False)
+        self.hyper_multi_head_combine = nn.ModuleList(
+            [nn.Linear(2, embedding_dim * self.projection_dim, bias=False) for _ in range(num_outputs)])
+        self.Wq_last_para = self.Wk_para = self.Wv_para = None
 
-        # Preserve MVMoE routing, using the generated affine experts.
-        if self.num_output_experts > 1:
-            self.multi_head_combine = MoE(input_size=projection_dim, output_size=embedding_dim,
-                                          num_experts=self.num_output_experts,
-                                          k=self.model_params['topk'], T=1.0, noisy_gating=True,
-                                          routing_level=self.model_params['routing_level'],
-                                          routing_method=self.model_params['routing_method'],
-                                          moe_model="Linear", external_parameters=True)
+        # [Option 3]: Use MoEs in Decoder
+        if has_experts:
+            self.multi_head_combine = MoE(input_size=head_num * qkv_dim, output_size=embedding_dim, num_experts=self.model_params['num_experts'],
+                                          k=self.model_params['topk'], T=1.0, noisy_gating=True, routing_level=self.model_params['routing_level'],
+                                          routing_method=self.model_params['routing_method'], moe_model="ConditionalLinear")
         else:
-            self.multi_head_combine = None
+            self.multi_head_combine = ConditionalLinear(self.projection_dim, embedding_dim)
 
-        self.Wq_last_para = None
-        self.Wk_para = None
-        self.Wv_para = None
-        self.expert_weights = None
-        self.expert_biases = None
-        self.k = None
-        self.v = None
-        self.single_head_key = None
+        self.k = None  # saved key, for multi-head attention
+        self.v = None  # saved value, for multi-head_attention
+        self.single_head_key = None  # saved, for single-head attention
 
     def assign(self, pref):
         pref = torch.as_tensor(pref, device=self.hyper_fc1.weight.device, dtype=self.hyper_fc1.weight.dtype)
-        if pref.shape != (2,) or not torch.isfinite(pref).all() or (pref < 0).any():
-            raise ValueError("A batch shares one finite nonnegative two-objective preference")
-        if not torch.isclose(pref.sum(), pref.new_tensor(1.)):
-            raise ValueError("Preference values must sum to one")
-        latent = self.hyper_fc3(F.relu(self.hyper_fc2(F.relu(self.hyper_fc1(pref)))))
-        groups = latent.reshape(3 + self.num_output_experts, 2)
-        embedding_dim = self.model_params['embedding_dim']
-        projection_dim = self.model_params['head_num'] * self.model_params['qkv_dim']
-        # F.linear weights always have [out_features, in_features] shape.
-        self.Wq_last_para = self.hyper_Wq_last(groups[0]).reshape(projection_dim, embedding_dim + 6)
-        self.Wk_para = self.hyper_Wk(groups[1]).reshape(projection_dim, embedding_dim)
-        self.Wv_para = self.hyper_Wv(groups[2]).reshape(projection_dim, embedding_dim)
-        expert_params = [head(groups[3 + i]) for i, head in enumerate(self.hyper_multi_head_combine)]
-        self.expert_weights = torch.stack([
-            x[:embedding_dim * projection_dim].reshape(embedding_dim, projection_dim) for x in expert_params])
-        self.expert_biases = torch.stack([x[embedding_dim * projection_dim:] for x in expert_params])
-        # A new preference invalidates cached keys and values from the preceding one.
+        if pref.shape != (2,) or (pref < 0).any() or not torch.isclose(pref.sum(), pref.new_tensor(1.)):
+            raise ValueError("Expected two nonnegative preferences summing to one")
+        groups = self.hyper_fc3(F.relu(self.hyper_fc2(F.relu(self.hyper_fc1(pref))))).reshape(-1, 2)
+        dim = self.model_params['embedding_dim']
+        self.Wq_last_para = self.hyper_Wq_last(groups[0]).reshape(self.projection_dim, dim + 4)
+        self.Wk_para = self.hyper_Wk(groups[1]).reshape(self.projection_dim, dim)
+        self.Wv_para = self.hyper_Wv(groups[2]).reshape(self.projection_dim, dim)
+        experts = self.multi_head_combine.experts if isinstance(self.multi_head_combine, MoE) else [self.multi_head_combine]
+        for expert, head, group in zip(experts, self.hyper_multi_head_combine, groups[3:]):
+            expert.weight = head(group).reshape(dim, self.projection_dim)
         self.k = self.v = self.single_head_key = None
 
     def set_kv(self, encoded_nodes):
-        # encoded_nodes.shape: (batch, problem+1, embedding)
-        if self.Wq_last_para is None:
-            raise RuntimeError("Call model.assign(pref) before pre_forward/set_kv")
+        if self.Wk_para is None:
+            raise RuntimeError("Assign the preference before encoding a batch")
         head_num = self.model_params['head_num']
         self.k = reshape_by_heads(F.linear(encoded_nodes, self.Wk_para), head_num=head_num)
         self.v = reshape_by_heads(F.linear(encoded_nodes, self.Wv_para), head_num=head_num)
@@ -333,31 +300,53 @@ class MTL_Decoder(nn.Module):
 
     def forward(self, encoded_last_node, attr, ninf_mask):
         # encoded_last_node.shape: (batch, pomo, embedding)
-        # attr.shape: (batch, pomo, 6)
-        # ninf_mask.shape: (batch, pomo, problem+1)
-        if self.k is None or self.v is None:
-            raise RuntimeError("Call pre_forward/set_kv after assigning the current preference")
+        # attr.shape: (batch, pomo, 4)
+        # ninf_mask.shape: (batch, pomo, problem)
+
+        if self.k is None:
+            raise RuntimeError("Call pre_forward after assigning the preference")
         head_num, moe_loss = self.model_params['head_num'], 0
 
-        # Multi-Head Attention
+        #  Multi-Head Attention
         #######################################################
         input_cat = torch.cat((encoded_last_node, attr), dim=2)
-        q = reshape_by_heads(F.linear(input_cat, self.Wq_last_para), head_num=head_num)
+        # shape = (batch, group, EMBEDDING_DIM + 4)
+
+        q_last = reshape_by_heads(F.linear(input_cat, self.Wq_last_para), head_num=head_num)
+        # shape: (batch, head_num, pomo, qkv_dim)
+
+        # q = self.q1 + self.q2 + q_last
+        # # shape: (batch, head_num, pomo, qkv_dim)
+        q = q_last
+        # shape: (batch, head_num, pomo, qkv_dim)
+
         out_concat = multi_head_attention(q, self.k, self.v, rank3_ninf_mask=ninf_mask)
+        # shape: (batch, pomo, head_num*qkv_dim)
 
         if isinstance(self.multi_head_combine, MoE):
-            mh_atten_out, moe_loss = self.multi_head_combine(
-                out_concat, expert_weights=self.expert_weights, expert_biases=self.expert_biases)
+            mh_atten_out, moe_loss = self.multi_head_combine(out_concat)
         else:
-            mh_atten_out = F.linear(out_concat, self.expert_weights[0], self.expert_biases[0])
+            mh_atten_out = self.multi_head_combine(out_concat)
+        # shape: (batch, pomo, embedding)
 
-        # Single-Head Attention, for probability calculation
+        #  Single-Head Attention, for probability calculation
         #######################################################
         score = torch.matmul(mh_atten_out, self.single_head_key)
-        score_scaled = score / self.model_params['sqrt_embedding_dim']
-        score_clipped = self.model_params['logit_clipping'] * torch.tanh(score_scaled)
+        # shape: (batch, pomo, problem)
+
+        sqrt_embedding_dim = self.model_params['sqrt_embedding_dim']
+        logit_clipping = self.model_params['logit_clipping']
+
+        score_scaled = score / sqrt_embedding_dim
+        # shape: (batch, pomo, problem)
+
+        score_clipped = logit_clipping * torch.tanh(score_scaled)
+
         score_masked = score_clipped + ninf_mask
+
         probs = F.softmax(score_masked, dim=2)
+        # shape: (batch, pomo, problem)
+
         return probs, moe_loss
 
 

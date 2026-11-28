@@ -14,7 +14,7 @@ from torch.nn.parallel import DistributedDataParallel
 from torch.optim import Adam as Optimizer
 from torch.optim.lr_scheduler import MultiStepLR as Scheduler
 
-from objectives import MultiObjectiveEnv
+from objectives import MultiObjectiveEnv, tchebycheff
 from utils import get_env, get_model
 
 
@@ -44,9 +44,8 @@ class RolloutModel(nn.Module):
             raise RuntimeError('Expected the two objective costs with shape [batch,pomo,2]')
         if not torch.isfinite(objectives).all():
             raise FloatingPointError('Non-finite route objectives')
-        scales = self.model.objective_scales
-        scalar_cost = (objectives / scales * preference).max(dim=2).values
-        actor_reward = -scales[0] * scalar_cost
+        scalar_cost = tchebycheff(objectives, preference)
+        actor_reward = -scalar_cost
         advantage = actor_reward - actor_reward.mean(dim=1, keepdim=True)
         log_prob = torch.stack(probabilities, dim=2).log().sum(dim=2)
         rl_loss = (-advantage.detach() * log_prob).mean()
@@ -91,7 +90,7 @@ def json_value(value):
 
 
 class Trainer:
-    metric_names = ('loss', 'rl_loss', 'aux_loss', 'normalized_cost',
+    metric_names = ('loss', 'rl_loss', 'aux_loss', 'scalar_cost',
                     'total_distance', 'max_route_distance', 'actor_reward')
 
     def __init__(self, args, env_params, model_params, optimizer_params, trainer_params):
@@ -114,7 +113,6 @@ class Trainer:
         self.start_epoch = 1
         self.start_episode = 0
         self.start_epoch_metrics = np.zeros(len(self.metric_names), dtype=np.float64)
-        self.scale_data = json.loads(Path(args.scales).read_text())
 
         if args.checkpoint:
             self._restore(args.checkpoint)
@@ -127,7 +125,6 @@ class Trainer:
             self.log_path.mkdir(parents=True, exist_ok=True)
             config = {'args': vars(args), 'env_params': env_params, 'model_params': model_params,
                       'optimizer_params': optimizer_params, 'trainer_params': trainer_params,
-                      'scales': self.scale_data,
                       'distributed_note': 'Global batch is split equally; MoE auxiliary loss is computed per rank.'}
             config_name = 'resume_config_step-{}.json'.format(self.global_step) if args.checkpoint else 'config.json'
             (self.log_path / config_name).write_text(json.dumps(config, indent=2, default=json_value) + '\n')
@@ -157,13 +154,8 @@ class Trainer:
                 raise ValueError('Resume configuration mismatch for {}: {} != {}'.format(
                     key, old_args[key], getattr(self.args, key)))
         for key, value in checkpoint['model_params'].items():
-            if key not in ('device', 'objective_scales') and value != self.model_params.get(key):
+            if key != 'device' and value != self.model_params.get(key):
                 raise ValueError('Resume model configuration mismatch for {}'.format(key))
-        scales = checkpoint['model_state_dict']['objective_scales'].detach().cpu()
-        if not torch.equal(scales, self.model.objective_scales.detach().cpu()):
-            raise ValueError('Resume objective scales differ from the checkpoint')
-        if checkpoint.get('scales_data') != self.scale_data:
-            raise ValueError('Resume calibration provenance differs from the checkpoint')
         self.model.load_state_dict(checkpoint['model_state_dict'], strict=True)
         self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
         self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
@@ -181,15 +173,15 @@ class Trainer:
                 path, self.start_epoch, self.start_episode, self.global_step), flush=True)
 
     def _sample_control(self):
-        control = torch.empty(2, device=self.device)
+        control = torch.empty(3, device=self.device)
         if self.rank == 0:
             control[0] = random.randrange(len(self.envs))
-            control[1] = torch.rand((), device=self.device)
+            p = torch.rand(2, device=self.device)
+            control[1:] = p / p.sum()
         if self.world_size > 1:
             dist.broadcast(control, src=0)
         task_index = int(control[0].item())
-        preference = torch.stack((control[1], 1 - control[1]))
-        return task_index, preference
+        return task_index, control[1:]
 
     def _write_log(self, record):
         if self.rank == 0:
@@ -214,8 +206,8 @@ class Trainer:
                 'model_state_dict': self.model.state_dict(),
                 'optimizer_state_dict': self.optimizer.state_dict(),
                 'scheduler_state_dict': self.scheduler.state_dict(),
-                'scales_data': self.scale_data, 'rng_states': states,
-                'protocol': 'PMOCO conditioned decoder experts; fixed-scale TCH; POMO; global batch DDP',
+                'rng_states': states,
+                'protocol': 'PMOCO conditioned decoder experts; raw Tchebycheff; POMO; global batch DDP',
             }
             temporary = self.log_path / 'latest.pt.tmp'
             torch.save(checkpoint, temporary)
