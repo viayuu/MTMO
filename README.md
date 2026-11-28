@@ -52,6 +52,8 @@ MVMoE 官方仓库包含 48 个合成数据集、83 个基线结果文件、CVRP
 | [MTPOMO-NHDE](MTPOMO-NHDE/README.md) | 异构注意力读取实例的非支配档案，偏好与多样性权重进入 MTPOMO 解码器；逐偏好更新档案 |
 | [MTPOMO-POCCO](MTPOMO-POCCO/README.md) | POCCO-C 编码、稀疏解码专家和 POMO 轨迹成对胜负训练；默认固定 N=100 |
 
+正式 N=100 训练从仓库根目录执行 `bash scripts/train_mtpomo_n100.sh WE runs/we_n100`。将 `WE` 替换为 `EMNH`、`NHDE` 或 `POCCO`，为每种方法指定独立输出目录和可见 GPU。四组均为批量 64、POMO 起点 100、种子 2023。WE 和 POCCO 各训练 200 轮，每轮 100,000 个新实例，初始学习率分别为 1e-4 和 3e-4。NHDE 训练 200 轮，每轮 5,000 个新实例，每批求解 20 次。EMNH 进行 3,000 次元更新，每次 100 步，完成后自动层次微调出 101 个偏好策略。[单卡启动脚本](scripts/train_mtpomo_n100.sh)
+
 ### 统一计分和评测
 
 四种方法都最小化实际总路程与最长单车路程。每次抵达仓库结束一条路线，开放任务的回仓边长度为零。历史 [MTMO2](MTMO2/README.md) 使用 PMOCO 的旧版第二目标，已有结果适用于当时的计分口径。
