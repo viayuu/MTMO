@@ -26,7 +26,7 @@ def args2dict(args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="MVMoE: Multi-Task Vehicle Routing Solver with Mixture-of-Experts")
+    parser = argparse.ArgumentParser(description="Train NHDE on the MTPOMO routing tasks")
     # env_params
     parser.add_argument('--problem', type=str, default="Train_ALL", choices=["Train_ALL", "CVRP", "OVRP", "VRPB", "VRPL", "VRPTW", "OVRPTW",
                                                                              "OVRPB", "OVRPL", "VRPBL", "VRPBTW", "VRPLTW",
@@ -35,7 +35,7 @@ if __name__ == "__main__":
     parser.add_argument('--pomo_size', type=int, default=100, help="the number of start node, should <= problem size")
 
     # model_params
-    parser.add_argument('--model_type', type=str, default="MOE_LIGHT", choices=["SINGLE", "MTL", "MOE", "MOE_LIGHT"])
+    parser.add_argument('--model_type', type=str, default="MTL", choices=["MTL"])
     parser.add_argument('--embedding_dim', type=int, default=128)
     parser.add_argument('--sqrt_embedding_dim', type=float, default=128**(1/2))
     parser.add_argument('--encoder_layer_num', type=int, default=6, help="the number of MHA in encoder")
@@ -63,9 +63,14 @@ if __name__ == "__main__":
     parser.add_argument('--epochs', type=int, default=5000, help="total training epochs")
     parser.add_argument('--train_episodes', type=int, default=10000 * 2, help="the num. of training instances per epoch")
     parser.add_argument('--train_batch_size', type=int, default=64 * 2)
-    parser.add_argument('--validation_interval', type=int, default=50)
+    parser.add_argument('--validation_interval', type=int, default=0, help='optional total-distance endpoint validation interval')
     parser.add_argument('--model_save_interval', type=int, default=2500)
     parser.add_argument('--checkpoint', type=str, default=None, help="resume training")
+
+    parser.add_argument('--solving_times', type=int, default=20, help='preferences per training instance batch')
+    parser.add_argument('--neighbors', type=int, default=20, help='front neighbors supplied to attention and HV reward')
+    parser.add_argument('--candidate_limit', type=int, default=200, help='best weighted-sum candidates per test preference')
+    parser.add_argument('--nhde_references', help='JSON map of task/size keys (e.g. CVRP100) to internal HV references')
 
     # settings (e.g., GPU)
     parser.add_argument('--seed', type=int, default=2023)

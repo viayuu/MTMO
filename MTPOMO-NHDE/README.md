@@ -1,3 +1,35 @@
+# MTPOMO + NHDE
+
+Train on the six MTPOMO variants with a shared policy. Each batch of instances is
+solved repeatedly under different objective preferences. Each rollout sees its
+own instance's neighboring Pareto points. The POMO advantage combines the
+negative weighted cost and normalized 2D hypervolume of adding the candidate
+to these neighbors. The test search visits a seeded permutation of the preference
+grid and returns the nondominated routes, including routes from different starts
+and augmentations.
+
+```bash
+python train.py --problem Train_ALL --problem_size 100 --pomo_size 100
+python test.py --checkpoint /path/to/epoch-5000.pt --problem ALL --problem_size 100
+```
+
+The defaults are 20 rollouts per training batch, 20 neighboring points and up to
+200 candidates per test preference. Internally CVRP uses HV references (30, 4),
+(45, 4) and (80, 4) at sizes 20, 50 and 100. Other sizes use
+(max(30, 0.8 × size), 4). For variants with time windows or a route-length cap,
+the second coordinate is 3.1 (their distance/time bound is 3). Override internal references with
+`--nhde_references references.json`, e.g. `{"VRPTW100": [90, 5]}`.
+Training records them in the checkpoint. The comparison evaluator sets its own
+reporting references.
+
+The [NHDE author implementation](https://github.com/Bill-CJB/NHDE/tree/f9bca1b7a2879d441c612e38355a38597171ee0c/NHDE-P/MOCVRP/POMO)
+supplies the typed attention relations, archive selection, indicator reward and
+multi-candidate search. This adaptation concatenates the two objective weights
+and the two diversity weights with the original MTPOMO decoder state. Depot
+boundaries delimit vehicle distances for both closed and open routes.
+
+---
+
 <h1 align="center"> MVMoE: Multi-Task Vehicle Routing Solver with Mixture-of-Experts </h1>
 
 <p align="center">
