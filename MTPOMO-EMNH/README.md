@@ -18,6 +18,14 @@ For a small CPU run, set `--no_cuda --problem_size 20 --pomo_size 4 --train_batc
 
 [EMNH paper, Algorithms 1–2](https://proceedings.neurips.cc/paper_files/paper/2023/file/b1efde53be364a73914f58805a001731-Paper-Conference.pdf) · [Author CVRP implementation at f5740a8](https://github.com/Bill-CJB/EMNH/blob/f5740a86a1747706efd9a85ac879e6481c30cc8b/CVRP/run.py)
 
+## Published Bi-CVRP protocol
+
+The paper reports separate unaugmented and 8-fold geometric augmentation results. Each of the 101 uniformly spaced preferences uses its own adapted policy with greedy decoding. For each instance and preference, `author_inference.paper_solutions` returns the route minimizing that preference's weighted sum over its POMO starts and augmentations. The published metric averages the normalized HV of each instance's 101 returned solutions. Bi-CVRP100 uses reference (80, 4) and ideal (0, 0). The author code loads a single fixed set of 200 instances. [Paper §5 and Table 2](https://proceedings.neurips.cc/paper_files/paper/2023/file/b1efde53be364a73914f58805a001731-Paper-Conference.pdf#page=7) · [Supplement D.2, E and G](https://proceedings.neurips.cc/paper_files/paper/2023/file/b1efde53be364a73914f58805a001731-Supplemental-Conference.pdf#page=5) · [Author scoring loop](https://github.com/Bill-CJB/EMNH/blob/f5740a86a1747706efd9a85ac879e6481c30cc8b/CVRP/run.py#L641-L705)
+
+The published CVRP100 tensor file has SHA-256 `172423c0031c9aa1c5b9ac891fa838f32a959ef63b9dfeaa9892beed2d426caf`. Its bytes match NHDE's published CVRP100 file. EMNH's generation script uses NumPy to draw the instances and sets only the Torch seed. [EMNH test set](https://github.com/Bill-CJB/EMNH/blob/f5740a86a1747706efd9a85ac879e6481c30cc8b/test_cvrp/testdata_cvrp_size100.pt) · [Generator](https://github.com/Bill-CJB/EMNH/blob/f5740a86a1747706efd9a85ac879e6481c30cc8b/CVRP/testdata_generate.py) · [NHDE test set](https://github.com/Bill-CJB/NHDE/blob/f9bca1b7a2879d441c612e38355a38597171ee0c/NHDE-P/MOCVRP/POMO/data/testdata_cvrp_size100.pt)
+
+The implementation follows the author code's sampled scale estimation during meta-training. Supplement Algorithm 2 specifies greedy scale estimation. During testing, this adaptation uses the eligible customer starts from the MTPOMO environment. This follows the paper's first-customer rule in D.2. The public EMNH test loop uses start indices 0 to N−1, including the depot and omitting customer N. [Author scale estimation](https://github.com/Bill-CJB/EMNH/blob/f5740a86a1747706efd9a85ac879e6481c30cc8b/CVRP/run.py#L335-L348) · [Author test start indices](https://github.com/Bill-CJB/EMNH/blob/f5740a86a1747706efd9a85ac879e6481c30cc8b/CVRP/run.py#L418-L430)
+
 ## Original MVMoE documentation
 
 <h1 align="center"> MVMoE: Multi-Task Vehicle Routing Solver with Mixture-of-Experts </h1>
