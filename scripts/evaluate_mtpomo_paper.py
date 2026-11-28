@@ -132,13 +132,28 @@ def main():
         xy = torch.cat(data[:2], dim=1).cpu().numpy().astype(np.float64)
         selected, tours, fronts, front_routes, offsets = [], [], [], [], [0]
         elapsed, max_error, num_checked = 0., 0., 0
-        for start in range(0, args.instances, args.batch_size):
-            batch = tuple(t[start:start + args.batch_size].to(device) for t in data)
+        # In POCCO-C Aug8, the released tester shares seven draws across each
+        # 100-instance group. Hardware sub-batching must preserve those draws.
+        grouped_scaling = method == 'POCCO' and args.augmentation == 8
+        group_size = 100 if grouped_scaling else args.instances
+        scale_tables = {}
+        if grouped_scaling:
+            gen = torch.Generator(device='cpu').manual_seed(2023)
+            for group in range(0, args.instances, group_size):
+                scales = torch.ones(pref_count, 8, device='cpu')
+                scales[:, 1:].uniform_(1e-6, 1., generator=gen)
+                scale_tables[group] = scales.to(device)
+        slices = [(i, min(i + args.batch_size, group + group_size, args.instances), group)
+                  for group in range(0, args.instances, group_size)
+                  for i in range(group, min(group + group_size, args.instances), args.batch_size)]
+        for start, stop, group in slices:
+            batch = tuple(t[start:stop].to(device) for t in data)
             if device.type == 'cuda':
                 torch.cuda.synchronize()
             tic = monotonic()
             with torch.no_grad():
-                cost, paths = paper_solutions(policy, env, batch, prefs, args.augmentation)
+                options = {'scale_table': scale_tables[group]} if grouped_scaling else {}
+                cost, paths = paper_solutions(policy, env, batch, prefs, args.augmentation, **options)
             # The copy synchronizes CUDA. Exclude the geometry audit, baselines and I/O from solver time.
             cost = cost.detach().cpu().numpy()
             paths = paths.detach().cpu().numpy().astype(np.int16)

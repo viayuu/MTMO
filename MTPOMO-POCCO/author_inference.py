@@ -17,7 +17,7 @@ from objectives import pack_candidates, rollout
 
 
 @torch.no_grad()
-def paper_solutions(policy, env, data, preferences, augmentation):
+def paper_solutions(policy, env, data, preferences, augmentation, scale_table=None):
     """Return (B,K,2) costs and (B,K,2N+1) depot-delimited routes, in preference order."""
     batch = data[0].size(0)
     instances = torch.arange(batch, device=preferences.device)
@@ -26,10 +26,12 @@ def paper_solutions(policy, env, data, preferences, augmentation):
     training_clip = decoder_params['logit_clipping']
     decoder_params['logit_clipping'] = 10  # Official test_mocvrp.py uses 10; train_mocvrp.py uses 50.
     try:
-        for pref in preferences:
+        for index, pref in enumerate(preferences):
             # All instances in each coordinate transform share one positive scale.
             scales = pref.new_ones(augmentation)
-            if augmentation == 8:
+            if scale_table is not None:
+                scales = scale_table[index]
+            elif augmentation == 8:
                 scales[1:].uniform_(1e-6, 1.)
             scaled = scales[:, None] * pref
             model_pref = scaled.repeat_interleave(batch, dim=0)
