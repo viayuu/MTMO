@@ -1,0 +1,98 @@
+"""Summarize one solver's epoch-*/summary.json validation results."""
+import argparse
+import csv
+import json
+from pathlib import Path
+from statistics import mean
+
+import numpy as np
+
+
+def read_epoch(directory):
+    summary = json.loads((directory / 'summary.json').read_text())
+    progress_file = directory / 'progress.json'
+    progress = json.loads(progress_file.read_text()) if progress_file.exists() else {}
+    epoch = int(directory.name.removeprefix('epoch-'))
+    steps = progress.get('optimizer_steps', summary.get('optimizer_steps'))
+    rows = []
+    for task in summary['tasks']:
+        with np.load(directory / task['candidates'], allow_pickle=False) as archive:
+            weights = archive['preferences']
+        # Each mean-front point is the mean of the selected objective pair over instances.
+        front = np.asarray(task['mean_front'])
+        total_index, = np.flatnonzero((weights == (1, 0)).all(axis=1))
+        longest_index, = np.flatnonzero((weights == (0, 1)).all(axis=1))
+        rows.append(dict(method=summary['method'], epoch=epoch, optimizer_steps=steps,
+                         task=task['task'], group='seen' if task['seen'] else 'unseen',
+                         n=task['n'], instances=task['instances'], preferences=task['preferences'],
+                         augmentation=task['augmentation'], pomo=task['pomo'],
+                         reference_total=task['reference'][0], reference_longest=task['reference'][1],
+                         data_sha256=task['data_sha256'], mean_front_hv=task['mean_front_hv'],
+                         mean_instance_hv=task['mean_instance_hv'],
+                         total_at_weight_1_0=front[total_index, 0], longest_at_weight_1_0=front[total_index, 1],
+                         total_at_weight_0_1=front[longest_index, 0], longest_at_weight_0_1=front[longest_index, 1]))
+    return rows
+
+
+def markdown(epochs):
+    latest = epochs[-1]
+    last = latest[0]
+    step_text = last['optimizer_steps'] if last['optimizer_steps'] is not None else '未记录'
+    lines = [f"# {last['method']} 验证进度", '',
+             f"最新已评测 checkpoint 为第 {last['epoch']} 轮，累计训练优化步数为 {step_text}。",
+             '', 'HV 均已归一化，越大越好。端点按（总路程，最长单车路程）列出，两项均越小越好。',
+             '每项任务先对实例取平均，组内各任务等权。', '',
+             '## 最新 checkpoint', '',
+             '| 任务 | 分组 | 平均前沿 HV | 逐实例 HV 均值 | 偏好 (1,0) | 偏好 (0,1) |',
+             '|---|---|---:|---:|---:|---:|']
+    groups = [('seen', '已见'), ('unseen', '未见')]
+    for group, label in groups:
+        subset = [r for r in latest if r['group'] == group]
+        if not subset:
+            continue
+        metrics = ('mean_front_hv', 'mean_instance_hv', 'total_at_weight_1_0', 'longest_at_weight_1_0',
+                   'total_at_weight_0_1', 'longest_at_weight_0_1')
+        average = {key: mean(r[key] for r in subset) for key in metrics}
+        for row in subset + [dict(task='**组均值**', **average)]:
+            lines.append(f"| {row['task']} | {label} | {row['mean_front_hv']:.3%} | {row['mean_instance_hv']:.3%} | "
+                         f"({row['total_at_weight_1_0']:.3f}, {row['longest_at_weight_1_0']:.3f}) | "
+                         f"({row['total_at_weight_0_1']:.3f}, {row['longest_at_weight_0_1']:.3f}) |")
+
+    lines.extend(['', '## 历次验证', '',
+                  '| 轮次 | 训练优化步数 | 已见平均前沿 HV | 已见逐实例 HV | 未见平均前沿 HV | 未见逐实例 HV |',
+                  '|---:|---:|---:|---:|---:|---:|'])
+    for rows in epochs:
+        first = rows[0]
+        steps = first['optimizer_steps']
+        cells = [str(first['epoch']), str(steps) if steps is not None else '—']
+        for group, _ in groups:
+            subset = [r for r in rows if r['group'] == group]
+            for key in ('mean_front_hv', 'mean_instance_hv'):
+                cells.append(f"{mean(r[key] for r in subset):.3%}" if subset else '—')
+        lines.append('| ' + ' | '.join(cells) + ' |')
+    return '\n'.join(lines) + '\n'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('validation', type=Path, help='validation/ containing epoch-XXXX/summary.json files')
+    root = parser.parse_args().validation
+    summaries = sorted(root.glob('epoch-*/summary.json'), key=lambda p: int(p.parent.name.removeprefix('epoch-')))
+    if not summaries:
+        parser.error(f'No completed epoch-*/summary.json files under {root}')
+    epochs = [read_epoch(path.parent) for path in summaries]
+    csv_path = root / 'history.csv'
+    with csv_path.with_suffix('.csv.tmp').open('w', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=epochs[0][0].keys())
+        writer.writeheader()
+        for rows in epochs:
+            writer.writerows(rows)
+    csv_path.with_suffix('.csv.tmp').replace(csv_path)
+    report = root / 'report.md'
+    report.with_suffix('.md.tmp').write_text(markdown(epochs), encoding='utf-8')
+    report.with_suffix('.md.tmp').replace(report)
+    print(f'{csv_path}\n{report}')
+
+
+if __name__ == '__main__':
+    main()
