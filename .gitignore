@@ -65,3 +65,10 @@ venv/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Local upstream assets and generated output of the four MTPOMO solvers.
+/MTPOMO-*/data/
+/MTPOMO-*/pretrained/
+/MTPOMO-*/result/
+/MTPOMO-*/results/
+/MTPOMO-*/assets/Poster_ICML24.*
