@@ -4,6 +4,9 @@ from models.MTLModel import MTLModel
 from objectives import pack_candidates, rollout
 
 
+METHOD = "EMNH"
+
+
 def load_policy(checkpoint_path, device):
     checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
     if checkpoint.get('method') != 'EMNH' or checkpoint.get('stage') != 'adapted':

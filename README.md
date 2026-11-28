@@ -40,3 +40,39 @@ MVMoE 官方仓库包含 48 个合成数据集、83 个基线结果文件、CVRP
 当前实现以 MVMoE/4E 为主干，使用 PMOCO 的偏好条件解码器和原始 Tchebycheff 回报。主实验预设为 6 个训练任务、N=100、全局 batch 128。评测按同题、每组 200 个实例及 101 个偏好汇总，两种增强单独报告。[实施清单](docs/MTMO_PMOCO_ALIGNMENT.md) · [运行配置](configs/full_n100.json)
 
 完整入口为 `bash scripts/run_full_mtmo.sh`，默认目录为 `runs/mtmo_pmoco_n100_seed2023`。脚本使用可见的一或两张 GPU，双卡平分全局 batch。单独入口为 `MTMO/train.py` 和 `MTMO/test.py`。旧版运行记录见[首次实现与训练协议](docs/IMPLEMENTATION_AND_RUN.md)。
+
+## 原版 MTPOMO 的四条多目标实验线
+
+四份代码均从 Routing-MVMoE 的 `af29e5af` 独立复制，在 `easynco` 环境中从各自目录运行。数据与预训练文件按上面的恢复命令下载。训练使用在线实例，六个已见 VRP 共享 MTPOMO 状态和可行性掩码。
+
+| 目录和命令说明 | 训练与推理 |
+|---|---|
+| [MTPOMO-WE](MTPOMO-WE/README.md) | WE-CA 条件注意力，Dirichlet 偏好、加权和及 POMO 回报 |
+| [MTPOMO-EMNH](MTPOMO-EMNH/README.md) | 双头元训练，随后按偏好层次微调；评测加载 `adapted.pt` |
+| [MTPOMO-NHDE](MTPOMO-NHDE/README.md) | 异构注意力读取实例的非支配档案，偏好与多样性权重进入 MTPOMO 解码器；逐偏好更新档案 |
+| [MTPOMO-POCCO](MTPOMO-POCCO/README.md) | POCCO-C 编码、稀疏解码专家和 POMO 轨迹成对胜负训练；默认固定 N=100 |
+
+### 统一计分和评测
+
+四种方法都最小化实际总路程与最长单车路程。每次抵达仓库结束一条路线，开放任务的回仓边长度为零。历史 [MTMO2](MTMO2/README.md) 使用 PMOCO 的旧版第二目标，已有结果适用于当时的计分口径。
+
+从任一方法的目录执行以下命令。EMNH 的偏好网格应当与微调阶段一致。
+
+```bash
+python test.py --checkpoint PATH --problem ALL --problem_size 100 --preferences 101 \
+  --test_episodes 200 --test_batch_size 16 --aug_factor 8 --output results/paired
+```
+
+默认先读本目录的发布数据，再查找同仓库的 `Routing-MVMoE/data`。用 `--data_root` 指定其它发布题集根目录，或用 `--generate --seed 2024` 复用同一批在线生成的实例。默认评测 N=100、8 倍增强，覆盖 6 个已见任务和 10 个未见组合。
+
+每个实例将不同偏好、起点和增强产生的候选汇总，只保留非支配点和对应的完整路线。按每个报告偏好的加权和从该档案中选择一条路线，分别计算跨实例平均前沿的归一化 HV 和逐实例档案 HV 的均值，数值越大越好。NHDE 提供其原生档案。NPZ 中的 `archive_offsets` 按实例分段，`selected_archive_indices` 标识各报告偏好的路线，`archive_route_lengths` 给出含末尾仓库的有效长度。评测口径为候选池重选；各论文原表可能按生成偏好单独选解。
+
+同规模、同任务使用固定 HV 参考点。CVRP 的 20、50、100 客户默认分别使用 (15, 3)、(40, 3)、(60, 3)。其他情况默认使用单位正方形下按规模计算的距离上界，参考框较宽。可用 `--references refs.json` 为本次规模的各任务提供研究用参考点，例如 `{"CVRP":[60,3],"OVRP":[50,4]}`。四种方法应使用同一份文件。`summary.json` 记录实际参考点、落在参考框外或边界上的均值点数、实例哈希、起点和增强预算。NHDE 奖励用的内部参考点在其 checkpoint 中单独记录。
+
+从仓库根目录比较四份评测报告。脚本检查实例、偏好数量、起点、增强、参考点和选解规则，输出各任务、已见和未见任务的 mean-front HV 表。
+
+```bash
+python scripts/compare_mtpomo.py --we MTPOMO-WE/results/paired/summary.json \
+  --emnh MTPOMO-EMNH/results/paired/summary.json --nhde MTPOMO-NHDE/results/paired/summary.json \
+  --pocco MTPOMO-POCCO/results/paired/summary.json
+```

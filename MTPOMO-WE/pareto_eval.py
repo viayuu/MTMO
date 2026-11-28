@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from tempfile import mkdtemp
 
 import numpy as np
 import torch
@@ -100,7 +101,7 @@ def reference_for(task, n, args, overrides):
 
 
 def main():
-    from inference import load_policy
+    from inference import METHOD, load_policy
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--checkpoint', type=Path, required=True)
@@ -117,6 +118,7 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--test_set_path', type=Path)
     source.add_argument('--generate', action='store_true', help='use reproducible synthetic instances')
+    parser.add_argument('--data_root', type=Path, help='directory containing the published per-task datasets')
     refs = parser.add_mutually_exclusive_group()
     refs.add_argument('--reference', type=float, nargs=2)
     refs.add_argument('--references', type=Path, help='JSON mapping task names to HV references for this size')
@@ -138,14 +140,25 @@ def main():
     policy = load_policy(args.checkpoint, device)
     weights = torch.linspace(0, 1, args.preferences, device=device)
     prefs = torch.stack((1 - weights, weights), dim=1)
-    output = args.output or args.checkpoint.parent / 'evaluation'
-    output.mkdir(parents=True, exist_ok=True)
+    if args.output:
+        output = args.output
+        output.mkdir(parents=True, exist_ok=True)
+    else:
+        parent = args.checkpoint.parent / 'evaluation'
+        parent.mkdir(parents=True, exist_ok=True)
+        prefix = f'{args.checkpoint.stem}-{args.problem}{n}-p{args.preferences}-a{args.aug_factor}-'
+        output = Path(mkdtemp(prefix=prefix, dir=parent))
+    print(f'Evaluation output: {output.resolve()}')
     overrides = json.loads(args.references.read_text()) if args.references else {}
     summaries = []
     seen = set(get_env('Train_ALL'))
     for cls in tasks:
         env = objective_env(cls)(problem_size=n, pomo_size=args.pomo_size or n, device=device)
-        path = args.test_set_path or Path(__file__).parent / 'data' / env.problem / f'{env.problem.lower()}{n}_uniform.pkl'
+        relative = Path(env.problem) / f'{env.problem.lower()}{n}_uniform.pkl'
+        folder = Path(__file__).resolve().parent
+        path = args.test_set_path or (args.data_root or folder / 'data') / relative
+        if not args.test_set_path and not args.data_root and not path.exists():
+            path = folder.parent / 'Routing-MVMoE' / 'data' / relative
         # Generate or load the whole fixed test set independently of the method and batching.
         with torch.device('cpu'), torch.random.fork_rng(devices=[]):
             if args.generate:
@@ -170,6 +183,7 @@ def main():
         print(f"{env.problem}{n}: mean-front HV={summary['mean_front_hv']:.6f}", flush=True)
     groups = {label: float(np.mean(values)) for flag, label in ((True, 'seen'), (False, 'unseen'))
               if (values := [s['mean_front_hv'] for s in summaries if s['seen'] == flag])}
-    result = dict(checkpoint=str(args.checkpoint.resolve()), objective='total_and_longest_route',
+    result = dict(method=METHOD, checkpoint=str(args.checkpoint.resolve()), objective='total_and_longest_route',
+                  selection='weighted_sum_over_pooled_nondominated_routes',
                   group_mean_front_hv=groups, tasks=summaries)
     (output / 'summary.json').write_text(json.dumps(result, indent=2) + '\n')

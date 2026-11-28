@@ -7,7 +7,8 @@ import torch
 def test_vehicle_boundaries():
     xy = torch.tensor([[[0., 0.], [1., 0.], [4., 0.]]])
     paths = torch.tensor([[[0, 1, 0, 2, 0, 0], [0, 2, 0, 1, 0, 0]]])
-    for root in Path(__file__).resolve().parents[1].glob('MTPOMO-*'):
+    for method in ('WE', 'EMNH', 'NHDE', 'POCCO'):
+        root = Path(__file__).resolve().parents[1] / ('MTPOMO-' + method)
         spec = importlib.util.spec_from_file_location('objectives', root / 'objectives.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
