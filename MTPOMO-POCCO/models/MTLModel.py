@@ -2,6 +2,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .MOELayer import MoE
+
 __all__ = ['MTLModel']
 
 
@@ -15,11 +17,13 @@ class MTLModel(nn.Module):
 
         self.encoder = MTL_Encoder(**model_params)
         self.decoder = MTL_Decoder(**model_params)
+        embedding_dim = model_params['embedding_dim']
+        self.size_projection = nn.Sequential(nn.Linear(embedding_dim, 256),
+                                             nn.Linear(256, embedding_dim))
         self.encoded_nodes = None  # shape: (batch, problem+1, EMBEDDING_DIM)
-        self.device = torch.device('cuda', torch.cuda.current_device()) if 'device' not in model_params.keys() else model_params['device']
         # assert self.model_params['norm'] == "batch", "The original MTLModel implementation uses batch normalization."
 
-    def pre_forward(self, reset_state):
+    def pre_forward(self, reset_state, preference):
         depot_xy = reset_state.depot_xy
         # shape: (batch, 1, 2)
         node_xy = reset_state.node_xy
@@ -31,9 +35,15 @@ class MTLModel(nn.Module):
         node_xy_demand_tw = torch.cat((node_xy, node_demand[:, :, None], node_tw_start[:, :, None], node_tw_end[:, :, None]), dim=2)
         # shape: (batch, problem, 5)
 
-        self.encoded_nodes = self.encoder(depot_xy, node_xy_demand_tw)
-        # shape: (batch, problem+1, embedding)
-        self.decoder.set_kv(self.encoded_nodes)
+        preference = preference.expand(node_xy.size(0), 2)
+        self.encoded_nodes = self.encoder(depot_xy, node_xy_demand_tw, preference)
+        # POCCO-C looks up position N-1 in its sinusoidal size table.
+        size = node_xy.size(1)
+        dim = self.encoded_nodes.size(-1)
+        idx = torch.arange(dim, device=node_xy.device)
+        angles = (size - 1) * 10000.0 ** (-2 * (idx // 2) / dim)
+        size_code = torch.where(idx % 2 == 0, angles.sin(), angles.cos()) if size > 1 else torch.zeros_like(angles)
+        self.decoder.set_kv(self.encoded_nodes + self.size_projection(size_code))
 
     def set_eval_type(self, eval_type):
         self.eval_type = eval_type
@@ -43,8 +53,8 @@ class MTLModel(nn.Module):
         pomo_size = state.BATCH_IDX.size(1)
 
         if state.selected_count == 0:  # First Move, depot
-            selected = torch.zeros(size=(batch_size, pomo_size), dtype=torch.long).to(self.device)
-            prob = torch.ones(size=(batch_size, pomo_size))
+            selected = torch.zeros_like(state.BATCH_IDX)
+            prob = self.encoded_nodes.new_ones((batch_size, pomo_size))
             # probs = torch.ones(size=(batch_size, pomo_size, self.encoded_nodes.size(1)))
             # shape: (batch, pomo, problem_size+1)
 
@@ -61,7 +71,7 @@ class MTLModel(nn.Module):
         elif state.selected_count == 1:  # Second Move, POMO
             # selected = torch.arange(start=1, end=pomo_size+1)[None, :].expand(batch_size, -1).to(self.device)
             selected = state.START_NODE
-            prob = torch.ones(size=(batch_size, pomo_size))
+            prob = self.encoded_nodes.new_ones((batch_size, pomo_size))
             # probs = torch.ones(size=(batch_size, pomo_size, self.encoded_nodes.size(1)))
 
         else:
@@ -74,11 +84,7 @@ class MTLModel(nn.Module):
             if selected is None:
                 while True:
                     if self.training or self.eval_type == 'softmax':
-                        try:
-                            selected = probs.reshape(batch_size * pomo_size, -1).multinomial(1).squeeze(dim=1).reshape(batch_size, pomo_size)
-                        except Exception as exception:
-                            print(">> Catch Exception: {}, on the instances of {}".format(exception, state.PROBLEM))
-                            exit(0)
+                        selected = probs.reshape(batch_size * pomo_size, -1).multinomial(1).reshape(batch_size, pomo_size)
                     else:
                         selected = probs.argmax(dim=2)
                     prob = probs[state.BATCH_IDX, state.POMO_IDX, selected].reshape(batch_size, pomo_size)
@@ -122,9 +128,10 @@ class MTL_Encoder(nn.Module):
 
         self.embedding_depot = nn.Linear(2, embedding_dim)
         self.embedding_node = nn.Linear(5, embedding_dim)
+        self.embedding_pref = nn.Linear(2, embedding_dim)
         self.layers = nn.ModuleList([EncoderLayer(**model_params) for _ in range(encoder_layer_num)])
 
-    def forward(self, depot_xy, node_xy_demand_tw):
+    def forward(self, depot_xy, node_xy_demand_tw, preference):
         # depot_xy.shape: (batch, 1, 2)
         # node_xy_demand_tw.shape: (batch, problem, 5)
 
@@ -133,13 +140,13 @@ class MTL_Encoder(nn.Module):
         embedded_node = self.embedding_node(node_xy_demand_tw)
         # shape: (batch, problem, embedding)
 
-        out = torch.cat((embedded_depot, embedded_node), dim=1)
+        out = torch.cat((embedded_depot, embedded_node, self.embedding_pref(preference)[:, None]), dim=1)
         # shape: (batch, problem+1, embedding)
 
         for layer in self.layers:
             out = layer(out)
 
-        return out
+        return out[:, :-1]
         # shape: (batch, problem+1, embedding)
 
 
@@ -154,6 +161,9 @@ class EncoderLayer(nn.Module):
         self.Wq = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wk = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
+        self.pref_Wq = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
+        self.pref_Wk = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
+        self.pref_Wv = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.multi_head_combine = nn.Linear(head_num * qkv_dim, embedding_dim)
 
         self.addAndNormalization1 = Add_And_Normalization_Module(**model_params)
@@ -169,24 +179,25 @@ class EncoderLayer(nn.Module):
         # input.shape: (batch, problem, EMBEDDING_DIM)
         head_num = self.model_params['head_num']
 
-        q = reshape_by_heads(self.Wq(input1), head_num=head_num)
-        k = reshape_by_heads(self.Wk(input1), head_num=head_num)
-        v = reshape_by_heads(self.Wv(input1), head_num=head_num)
-        # q shape: (batch, HEAD_NUM, problem, KEY_DIM)
+        pre_norm = self.model_params["norm_loc"] == "norm_first"
+        inputs = self.addAndNormalization1(None, input1) if pre_norm else input1
+        q = reshape_by_heads(self.Wq(inputs), head_num)
+        k = reshape_by_heads(self.Wk(inputs), head_num)
+        v = reshape_by_heads(self.Wv(inputs), head_num)
+        joint = multi_head_attention(q, k, v)
 
-        if self.model_params['norm_loc'] == "norm_last":
-            out_concat = multi_head_attention(q, k, v)  # (batch, problem, HEAD_NUM*KEY_DIM)
-            multi_head_out = self.multi_head_combine(out_concat)  # (batch, problem, EMBEDDING_DIM)
-            out1 = self.addAndNormalization1(input1, multi_head_out)
-            out2 = self.feedForward(out1)
-            out3 = self.addAndNormalization2(out1, out2)  # (batch, problem, EMBEDDING_DIM)
+        node_q = reshape_by_heads(self.pref_Wq(inputs[:, :-1]), head_num)
+        pref_k = reshape_by_heads(self.pref_Wk(inputs[:, -1:]), head_num)
+        pref_v = reshape_by_heads(self.pref_Wv(inputs[:, -1:]), head_num)
+        cross = multi_head_attention(node_q, pref_k, pref_v)
+        joint = torch.cat((joint[:, :-1] + cross, joint[:, -1:]), dim=1)
+        attention = self.multi_head_combine(joint)
+        if pre_norm:
+            out1 = input1 + attention
+            out3 = out1 + self.feedForward(self.addAndNormalization2(None, out1))
         else:
-            out1 = self.addAndNormalization1(None, input1)
-            multi_head_out = self.multi_head_combine(out1)
-            input2 = input1 + multi_head_out
-            out2 = self.addAndNormalization2(None, input2)
-            out2 = self.feedForward(out2)
-            out3 = input2 + out2
+            out1 = self.addAndNormalization1(input1, attention)
+            out3 = self.addAndNormalization2(out1, self.feedForward(out1))
 
         return out3
 
@@ -209,7 +220,12 @@ class MTL_Decoder(nn.Module):
         self.Wk = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
 
-        self.multi_head_combine = nn.Linear(head_num * qkv_dim, embedding_dim)
+        self.multi_head_combine = nn.Linear(head_num * qkv_dim, embedding_dim, bias=False)
+        self.expert_layer = MoE(embedding_dim, embedding_dim, model_params['num_experts'],
+                                hidden_size=model_params['ff_hidden_dim'], k=model_params['topk'],
+                                routing_level=model_params['routing_level'], routing_method=model_params['routing_method'])
+        self.expert_layer.experts[-1] = nn.Identity()
+        self.expert_norm = Add_And_Normalization_Module(**{**model_params, 'norm_loc': 'norm_last'})
 
         self.k = None  # saved key, for multi-head attention
         self.v = None  # saved value, for multi-head_attention
@@ -263,6 +279,8 @@ class MTL_Decoder(nn.Module):
         # shape: (batch, pomo, head_num*qkv_dim)
 
         mh_atten_out = self.multi_head_combine(out_concat)
+        expert_output, _ = self.expert_layer(mh_atten_out)
+        mh_atten_out = self.expert_norm(mh_atten_out, expert_output)
         # shape: (batch, pomo, embedding)
 
         #  Single-Head Attention, for probability calculation
@@ -366,7 +384,10 @@ class Add_And_Normalization_Module(nn.Module):
             added = input1 + input2 if self.add else input2
             transposed = added.transpose(1, 2)
             # shape: (batch, embedding, problem)
-            normalized = self.norm(transposed)
+            if transposed.size(-1) == 1:
+                normalized = transposed * 0 + self.norm.bias[None, :, None]
+            else:
+                normalized = self.norm(transposed)
             # shape: (batch, embedding, problem)
             back_trans = normalized.transpose(1, 2)
             # shape: (batch, problem, embedding)
@@ -398,4 +419,4 @@ class FeedForward(nn.Module):
     def forward(self, input1):
         # input.shape: (batch, problem, embedding)
 
-        return self.W2(F.relu(self.W1(input1)))
+        return self.W2(F.gelu(self.W1(input1)))

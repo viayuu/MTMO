@@ -26,7 +26,7 @@ def args2dict(args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="MVMoE: Multi-Task Vehicle Routing Solver with Mixture-of-Experts")
+    parser = argparse.ArgumentParser(description="Train the multi-task MTPOMO solver with POCCO-C")
     # env_params
     parser.add_argument('--problem', type=str, default="Train_ALL", choices=["Train_ALL", "CVRP", "OVRP", "VRPB", "VRPL", "VRPTW", "OVRPTW",
                                                                              "OVRPB", "OVRPL", "VRPBL", "VRPBTW", "VRPLTW",
@@ -35,16 +35,16 @@ if __name__ == "__main__":
     parser.add_argument('--pomo_size', type=int, default=100, help="the number of start node, should <= problem size")
 
     # model_params
-    parser.add_argument('--model_type', type=str, default="MOE_LIGHT", choices=["SINGLE", "MTL", "MOE", "MOE_LIGHT"])
+    parser.add_argument('--model_type', type=str, default="MTL", choices=["MTL"])
     parser.add_argument('--embedding_dim', type=int, default=128)
     parser.add_argument('--sqrt_embedding_dim', type=float, default=128**(1/2))
     parser.add_argument('--encoder_layer_num', type=int, default=6, help="the number of MHA in encoder")
     parser.add_argument('--decoder_layer_num', type=int, default=1, help="the number of MHA in decoder")
     parser.add_argument('--qkv_dim', type=int, default=16)
     parser.add_argument('--head_num', type=int, default=8)
-    parser.add_argument('--logit_clipping', type=float, default=10)
+    parser.add_argument('--logit_clipping', type=float, default=50)
     parser.add_argument('--ff_hidden_dim', type=int, default=512)
-    parser.add_argument('--num_experts', type=int, default=4, help="the number of FFN in a MOE layer")
+    parser.add_argument('--num_experts', type=int, default=5, help="total decoder experts, including the identity expert")
     parser.add_argument('--eval_type', type=str, default="argmax", choices=["argmax", "softmax"])
     parser.add_argument('--norm', type=str, default="instance", choices=["batch", "batch_no_track", "instance", "layer", "rezero", "none"])
     parser.add_argument('--norm_loc', type=str, default="norm_last", choices=["norm_first", "norm_last"], help="whether conduct normalization before MHA/FFN/MOE")
@@ -63,7 +63,7 @@ if __name__ == "__main__":
     parser.add_argument('--epochs', type=int, default=5000, help="total training epochs")
     parser.add_argument('--train_episodes', type=int, default=10000 * 2, help="the num. of training instances per epoch")
     parser.add_argument('--train_batch_size', type=int, default=64 * 2)
-    parser.add_argument('--validation_interval', type=int, default=50)
+    parser.add_argument('--validation_interval', type=int, default=0, help="optional single endpoint check against published data; test.py evaluates the Pareto front")
     parser.add_argument('--model_save_interval', type=int, default=2500)
     parser.add_argument('--checkpoint', type=str, default=None, help="resume training")
 
@@ -85,7 +85,7 @@ if __name__ == "__main__":
     # set log & gpu
     torch.set_printoptions(threshold=1000000)
     process_start_time = datetime.now(pytz.timezone("Asia/Singapore"))
-    args.log_path = os.path.join(args.log_dir, process_start_time.strftime("%Y%m%d_%H%M%S"))
+    args.log_path = os.path.join(args.log_dir, process_start_time.strftime("%Y%m%d_%H%M%S_%f"))
     print(">> Log Path: {}".format(args.log_path))
     if not os.path.exists(args.log_path):
         os.makedirs(args.log_path)
@@ -101,6 +101,7 @@ if __name__ == "__main__":
 
     # start training
     print(">> Start {} Training using {} Model ...".format(args.problem, args.model_type))
+    env_params['device'] = model_params['device'] = args.device
     trainer = Trainer(args=args, env_params=env_params, model_params=model_params, optimizer_params=optimizer_params, trainer_params=trainer_params)
     trainer.run()
     print(">> Finish {} Training using {} Model ...".format(args.problem, args.model_type))

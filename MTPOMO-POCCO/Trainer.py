@@ -1,8 +1,18 @@
-import re
 from torch.optim import Adam as Optimizer
 from torch.optim.lr_scheduler import MultiStepLR as Scheduler
 
 from utils import *
+from objectives import objective_env, rollout
+
+
+def pairwise_loss(cost, probabilities):
+    """Bradley–Terry loss over all strictly ranked POMO pairs, as in POCCO-C."""
+    token_log_probs = torch.stack(probabilities, dim=-1).log()
+    log_prob = token_log_probs.mean(dim=-1)
+    winner = cost[:, :, None] < cost[:, None, :]
+    margin = log_prob[:, :, None] - log_prob[:, None, :]
+    return -(winner * torch.nn.functional.logsigmoid(3.5 * margin)).mean()
+
 
 
 class Trainer:
@@ -19,7 +29,7 @@ class Trainer:
         self.result_log = {"val_score": [], "val_gap": []}
 
         # Main Components
-        self.envs = get_env(self.args.problem)  # a list of envs classes (different problems), remember to initialize it!
+        self.envs = [objective_env(env) for env in get_env(self.args.problem)]
         self.model = get_model(self.args.model_type)(**self.model_params)
         self.optimizer = Optimizer(self.model.parameters(), **self.optimizer_params['optimizer'])
         self.scheduler = Scheduler(self.optimizer, **self.optimizer_params['scheduler'])
@@ -33,7 +43,15 @@ class Trainer:
             self.model.load_state_dict(checkpoint['model_state_dict'], strict=True)
             self.start_epoch = 1 + checkpoint['epoch']
             self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-            self.scheduler.last_epoch = checkpoint['epoch'] - 1
+            self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+            self.result_log = checkpoint['result_log']
+            if 'rng_state' in checkpoint:
+                rng = checkpoint['rng_state']
+                random.setstate(rng['python'])
+                np.random.set_state(rng['numpy'])
+                torch.set_rng_state(rng['cpu'].cpu())
+                if self.device.type == 'cuda' and rng['cuda'] is not None:
+                    torch.cuda.set_rng_state(rng['cuda'].cpu(), self.device)
             print(">> Checkpoint (Epoch: {}) Loaded!".format(checkpoint['epoch']))
 
         # utility
@@ -57,16 +75,16 @@ class Trainer:
             validation_interval = self.trainer_params['validation_interval']
 
             # MTL Validation & save latest images
-            if epoch == 1 or (epoch % validation_interval == 0):
+            if validation_interval and (epoch == 1 or epoch % validation_interval == 0):
                 val_problems = ["CVRP", "OVRP", "VRPB", "VRPL", "VRPTW", "OVRPTW",
                                 "OVRPB", "OVRPL", "VRPBL", "VRPBTW", "VRPLTW", "OVRPBL", "OVRPBTW", "OVRPLTW", "VRPBLTW", "OVRPBLTW"]
                 val_episodes, problem_size = 1000, self.env_params['problem_size']
                 dir = [os.path.join("./data", prob) for prob in val_problems]
                 paths = ["{}{}_uniform.pkl".format(prob.lower(), problem_size) for prob in val_problems]
-                val_envs = [get_env(prob)[0] for prob in val_problems]
+                val_envs = [objective_env(get_env(prob)[0]) for prob in val_problems]
                 for i, path in enumerate(paths):
                     # if no optimal solution provided, set compute_gap to False
-                    score, gap = self._val_and_stat(dir[i], path, val_envs[i](**{"problem_size": problem_size, "pomo_size": problem_size}), batch_size=500, val_episodes=val_episodes, compute_gap=True)
+                    score, gap = self._val_and_stat(dir[i], path, val_envs[i](**self.env_params), batch_size=500, val_episodes=val_episodes, compute_gap=True)
                     self.result_log["val_score"].append(score)
                     self.result_log["val_gap"].append(gap)
 
@@ -83,15 +101,27 @@ class Trainer:
 
             if all_done or (epoch % model_save_interval == 0):
                 print("Saving trained_model")
+                # Store NumPy's key as plain integers for safe weights-only loading.
+                name, key, pos, gaussian, cached = np.random.get_state()
+                rng = {'python': random.getstate(), 'numpy': (name, key.tolist(), pos, gaussian, cached),
+                       'cpu': torch.get_rng_state(),
+                       'cuda': torch.cuda.get_rng_state(self.device) if self.device.type == 'cuda' else None}
                 checkpoint_dict = {
+                    'rng_state': rng,
                     'epoch': epoch,
                     'problem': self.args.problem,
                     'model_state_dict': self.model.state_dict(),
+                    'method': 'POCCO-C',
+                    'objective': 'total_and_longest_route',
+                    'env_params': {k: v for k, v in self.env_params.items() if k != 'device'},
+                    'model_params': {k: v for k, v in self.model_params.items() if k != 'device'},
                     'optimizer_state_dict': self.optimizer.state_dict(),
                     'scheduler_state_dict': self.scheduler.state_dict(),
                     'result_log': self.result_log
                 }
-                torch.save(checkpoint_dict, '{}/epoch-{}.pt'.format(self.log_path, epoch))
+                path = os.path.join(self.log_path, 'epoch-{}.pt'.format(epoch))
+                torch.save(checkpoint_dict, path + '.tmp')
+                os.replace(path + '.tmp', path)
 
     def _train_one_epoch(self, epoch):
         episode = 0
@@ -118,64 +148,25 @@ class Trainer:
 
     def _train_one_batch(self, data, env):
         self.model.train()
-        self.model.set_eval_type(self.model_params["eval_type"])
-        batch_size = data.size(0) if isinstance(data, torch.Tensor) else data[-1].size(0)
-        env.load_problems(batch_size, problems=data, aug_factor=1)
-        reset_state, _, _ = env.reset()
-        self.model.pre_forward(reset_state)
-        prob_list = torch.zeros(size=(batch_size, env.pomo_size, 0))
-        # shape: (batch, pomo, 0~problem)
-
-        # POMO Rollout
-        state, reward, done = env.pre_step()
-        # print("{}\n".format(state.PROBLEM))
-        while not done:
-            selected, prob = self.model(state)
-            # shape: (batch, pomo)
-            state, reward, done = env.step(selected)
-            prob_list = torch.cat((prob_list, prob[:, :, None]), dim=2)
-
-        # Loss
-        advantage = reward - reward.float().mean(dim=1, keepdims=True)  # (batch, pomo)
-        log_prob = prob_list.log().sum(dim=2)
-        loss = -advantage * log_prob  # Minus Sign: To Increase REWARD
-        loss_mean = loss.mean()
-        max_pomo_reward, _ = reward.max(dim=1)  # get best results from pomo
-        score_mean = -max_pomo_reward.float().mean()  # negative sign to make positive value
-
-        if hasattr(self.model, "aux_loss"):
-            loss_mean = loss_mean + self.model.aux_loss  # add aux(moe)_loss for load balancing (default coefficient: 1e-2)
-
-        # Step & Return
-        self.model.zero_grad()
-        loss_mean.backward()
+        # The public POCCO-C code uses independent positive weights per instance.
+        preference = torch.empty((data[0].size(0), 2), device=self.device).uniform_(1e-6, 1.)
+        reward, probabilities = rollout(self.model, env, data, preference)
+        cost = (-reward * preference[:, None, :]).sum(dim=-1)
+        loss = pairwise_loss(cost, probabilities)
+        self.optimizer.zero_grad()
+        loss.backward()
         self.optimizer.step()
+        return cost.min(dim=1).values.mean().item(), loss.item()
 
-        return score_mean.item(), loss_mean.item()
-
+    @torch.no_grad()
     def _val_one_batch(self, data, env, aug_factor=1, eval_type="argmax"):
         self.model.eval()
         self.model.set_eval_type(eval_type)
-        batch_size = data.size(0) if isinstance(data, torch.Tensor) else data[-1].size(0)
-        with torch.no_grad():
-            env.load_problems(batch_size, problems=data, aug_factor=aug_factor)
-            reset_state, _, _ = env.reset()
-            self.model.pre_forward(reset_state)
-            state, reward, done = env.pre_step()
-            while not done:
-                selected, _ = self.model(state)
-                # shape: (batch, pomo)
-                state, reward, done = env.step(selected)
-
-        # Return
-        aug_reward = reward.reshape(aug_factor, batch_size, env.pomo_size)
-        # shape: (augmentation, batch, pomo)
-        max_pomo_reward, _ = aug_reward.max(dim=2)  # get best results from pomo
-        no_aug_score = -max_pomo_reward[0, :].float()  # negative sign to make positive value
-        max_aug_pomo_reward, _ = max_pomo_reward.max(dim=0)  # get best results from augmentation
-        aug_score = -max_aug_pomo_reward.float()  # negative sign to make positive value
-
-        return no_aug_score, aug_score
+        preference = torch.tensor([1., 0.], device=self.device)
+        reward, _ = rollout(self.model, env, data, preference, augmentation=aug_factor)
+        distance = -reward[..., 0].reshape(aug_factor, data[0].size(0), env.pomo_size)
+        best_start = distance.min(dim=2).values
+        return best_start[0], best_start.min(dim=0).values
 
     def _val_and_stat(self, dir, val_path, env, batch_size=500, val_episodes=1000, compute_gap=False):
         no_aug_score_list, aug_score_list, no_aug_gap_list, aug_gap_list = [], [], [], []
