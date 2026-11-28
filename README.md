@@ -56,6 +56,21 @@ MVMoE 官方仓库包含 48 个合成数据集、83 个基线结果文件、CVRP
 
 ### 统一计分和评测
 
+#### 训练中的定期验证
+
+从仓库根目录准备一次验证集，再为每条训练线启动一个独立的 CPU 进程。第二条命令的输出目录与对应训练命令一致。训练从快照启动时，可附加 `--source-root <快照的仓库根目录>`。
+
+```bash
+python scripts/prepare_mtpomo_validation.py Routing-MVMoE/data runs/validation_data_n100
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 python scripts/watch_mtpomo_validation.py WE runs/we_n100 runs/validation_data_n100
+```
+
+四组固定使用每个任务发布数据的第 201–216 题、5 个均匀偏好、单倍增强及原任务合法的 POMO 起点。16 个任务各自使用固定的 HV 参考矩形。每次评完更新训练输出目录下的 `validation/report.md` 和 `validation/history.csv`，列出平均前沿 HV、逐实例 HV、超出参考框的点数，以及两端偏好的总路程与最长单车路程。WE、NHDE、POCCO 在第 1 轮、之后每 5 轮验证。EMNH 在第 20 轮、之后每 80 轮及第 3000 轮验证。各模型相邻常规验证点间约有 7,800–8,000 次训练更新。
+
+EMNH 每个中途快照独立做二层微调，每个子策略在 6 个训练任务上各更新一次，每批 4 题，再评测 5 个偏好。这些结果描述固定小预算下的适配能力。正式六层微调完成后，用最终偏好策略在同一验证集上另存 `validation/final-adapted/summary.json`。四种方法的监控使用修正的最长单车路程，与历史 MTMO2 的定义有别。
+
+#### 完整评测
+
 四种方法都最小化实际总路程与最长单车路程。每次抵达仓库结束一条路线，开放任务的回仓边长度为零。历史 [MTMO2](MTMO2/README.md) 使用 PMOCO 的旧版第二目标，已有结果适用于当时的计分口径。
 
 从任一方法的目录执行以下命令。EMNH 的偏好网格应当与微调阶段一致。
