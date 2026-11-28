@@ -53,9 +53,9 @@ class Trainer:
 
     @torch.no_grad()
     def _objective_scales(self, batch_size):
-        """Estimate each variant's scales with sampled rollouts on fresh instances."""
+        """Estimate each variant's scales with Algorithm 2's greedy rollouts on fresh instances."""
         self.model.eval()
-        self.model.set_eval_type('softmax')
+        self.model.set_eval_type('argmax')
         scales = {}
         for env in self.envs:
             reward, _ = rollout(self.model, env, self._data(env, batch_size), None)

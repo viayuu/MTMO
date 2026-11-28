@@ -73,7 +73,7 @@ if __name__ == "__main__":
     parser.add_argument('--checkpoint', type=str, default=None, help="resume training")
 
     # settings (e.g., GPU)
-    parser.add_argument('--seed', type=int, default=2023)
+    parser.add_argument('--seed', type=int, default=1234)
     parser.add_argument('--log_dir', type=str, default="./results")
     parser.add_argument('--no_cuda', action='store_true')
     parser.add_argument('--gpu_id', type=int, default=0)
@@ -82,7 +82,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     pp.pprint(vars(args))
     env_params, model_params, optimizer_params, trainer_params = args2dict(args)
-    seed_everything(args.seed + int(args.mode == 'finetune'))
+    seed_everything(args.seed)
 
     if args.problem == "ALL" and args.model_type == "Single":
         assert False, "Cannot solve multiple problems with Single model, please use MTL/MOE/MOE_LIGHT instead."

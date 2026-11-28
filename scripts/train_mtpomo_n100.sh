@@ -9,7 +9,9 @@ method=$1
 output=$(mkdir -p -- "$2" && cd -- "$2" && pwd)
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root/MTPOMO-$method"
-common=(--problem Train_ALL --problem_size 100 --pomo_size 100 --train_batch_size 64 --seed 2023 --gpu_id 0)
+seed=2023
+if [[ $method == EMNH ]]; then seed=1234; fi
+common=(--problem Train_ALL --problem_size 100 --pomo_size 100 --train_batch_size 64 --seed "$seed" --gpu_id 0)
 
 case "$method" in
     EMNH)

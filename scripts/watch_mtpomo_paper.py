@@ -102,7 +102,7 @@ def main():
                     log = adapt / 'adapt.log'
                     command = [sys.executable, '-u', train / 'train.py', '--mode', 'finetune', '--checkpoint',
                                checkpoint, '--run_dir', adapt, '--hierarchy_depth', 6, '--preferences', 101,
-                               '--finetune_steps', 20, '--train_batch_size', 64, '--seed', 2023, '--no_cuda']
+                               '--finetune_steps', 20, '--train_batch_size', 64, '--seed', 1234, '--no_cuda']
                     retry(lambda: run(command, log, env, [policy]), log)
 
         for dataset in (('author', 'mvmoe') if args.final else ('author',)):
