@@ -35,7 +35,7 @@ if __name__ == "__main__":
     parser.add_argument('--pomo_size', type=int, default=100, help="the number of start node, should <= problem size")
 
     # model_params
-    parser.add_argument('--model_type', type=str, default="MOE_LIGHT", choices=["SINGLE", "MTL", "MOE", "MOE_LIGHT"])
+    parser.add_argument('--model_type', type=str, default="MTL", choices=["MTL"])
     parser.add_argument('--embedding_dim', type=int, default=128)
     parser.add_argument('--sqrt_embedding_dim', type=float, default=128**(1/2))
     parser.add_argument('--encoder_layer_num', type=int, default=6, help="the number of MHA in encoder")
@@ -47,7 +47,7 @@ if __name__ == "__main__":
     parser.add_argument('--num_experts', type=int, default=4, help="the number of FFN in a MOE layer")
     parser.add_argument('--eval_type', type=str, default="argmax", choices=["argmax", "softmax"])
     parser.add_argument('--norm', type=str, default="instance", choices=["batch", "batch_no_track", "instance", "layer", "rezero", "none"])
-    parser.add_argument('--norm_loc', type=str, default="norm_last", choices=["norm_first", "norm_last"], help="whether conduct normalization before MHA/FFN/MOE")
+    parser.add_argument('--norm_loc', type=str, default="norm_last", choices=["norm_last"], help="whether conduct normalization before MHA/FFN/MOE")
     parser.add_argument('--topk', type=int, default=2, help="how many experts (on average) to route for each input")
     parser.add_argument('--expert_loc', type=str, nargs='+', default=['Enc0', 'Enc1', 'Enc2', 'Enc3', 'Enc4', 'Enc5', 'Dec'], help="where to use MOE")
     parser.add_argument('--routing_level', type=str, default="node", choices=["node", "instance", "problem"], help="routing level for MOE")
@@ -63,7 +63,7 @@ if __name__ == "__main__":
     parser.add_argument('--epochs', type=int, default=5000, help="total training epochs")
     parser.add_argument('--train_episodes', type=int, default=10000 * 2, help="the num. of training instances per epoch")
     parser.add_argument('--train_batch_size', type=int, default=64 * 2)
-    parser.add_argument('--validation_interval', type=int, default=50)
+    parser.add_argument('--validation_interval', type=int, default=0)
     parser.add_argument('--model_save_interval', type=int, default=2500)
     parser.add_argument('--checkpoint', type=str, default=None, help="resume training")
 

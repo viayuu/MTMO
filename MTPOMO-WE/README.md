@@ -1,3 +1,18 @@
+# MTPOMO + WE-CA
+
+Run from this directory with the `easynco` environment active.
+
+```bash
+python train.py --problem Train_ALL --problem_size 100 --pomo_size 100
+python test.py --checkpoint results/<run>/epoch-5000.pt --problem ALL --preferences 101 --output results/evaluation
+```
+
+A single preference sampled from Dirichlet(1, 1) is shared by the training batch. Each encoder layer modulates the depot and customer representations using the preference token. Attention in the decoder can read that token. Only routing nodes can be selected. Training uses the weighted sum of total distance and longest vehicle distance, with the per-instance POMO mean baseline. The original six environments supply training instances and feasibility masks. The optional in-training validation measures the total-distance endpoint; test.py evaluates the full front.
+
+[WE paper](https://openreview.net/forum?id=GM7cmQfk2F) · [Author WE-CA implementation at 849f849](https://github.com/Bill-CJB/WE/tree/849f849da0abf950dd026446aa69b4b7a06d09af/WE-CA/MOCVRP)
+
+## Original MVMoE documentation
+
 <h1 align="center"> MVMoE: Multi-Task Vehicle Routing Solver with Mixture-of-Experts </h1>
 
 <p align="center">

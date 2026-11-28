@@ -19,7 +19,7 @@ class MTLModel(nn.Module):
         self.device = torch.device('cuda', torch.cuda.current_device()) if 'device' not in model_params.keys() else model_params['device']
         # assert self.model_params['norm'] == "batch", "The original MTLModel implementation uses batch normalization."
 
-    def pre_forward(self, reset_state):
+    def pre_forward(self, reset_state, preference):
         depot_xy = reset_state.depot_xy
         # shape: (batch, 1, 2)
         node_xy = reset_state.node_xy
@@ -31,7 +31,7 @@ class MTLModel(nn.Module):
         node_xy_demand_tw = torch.cat((node_xy, node_demand[:, :, None], node_tw_start[:, :, None], node_tw_end[:, :, None]), dim=2)
         # shape: (batch, problem, 5)
 
-        self.encoded_nodes = self.encoder(depot_xy, node_xy_demand_tw)
+        self.encoded_nodes = self.encoder(depot_xy, node_xy_demand_tw, preference)
         # shape: (batch, problem+1, embedding)
         self.decoder.set_kv(self.encoded_nodes)
 
@@ -120,11 +120,12 @@ class MTL_Encoder(nn.Module):
         embedding_dim = self.model_params['embedding_dim']
         encoder_layer_num = self.model_params['encoder_layer_num']
 
+        self.embedding_pref = nn.Linear(2, embedding_dim)
         self.embedding_depot = nn.Linear(2, embedding_dim)
         self.embedding_node = nn.Linear(5, embedding_dim)
         self.layers = nn.ModuleList([EncoderLayer(**model_params) for _ in range(encoder_layer_num)])
 
-    def forward(self, depot_xy, node_xy_demand_tw):
+    def forward(self, depot_xy, node_xy_demand_tw, preference):
         # depot_xy.shape: (batch, 1, 2)
         # node_xy_demand_tw.shape: (batch, problem, 5)
 
@@ -133,7 +134,8 @@ class MTL_Encoder(nn.Module):
         embedded_node = self.embedding_node(node_xy_demand_tw)
         # shape: (batch, problem, embedding)
 
-        out = torch.cat((embedded_depot, embedded_node), dim=1)
+        pref_token = self.embedding_pref(preference).expand(depot_xy.size(0), -1)[:, None, :]
+        out = torch.cat((embedded_depot, embedded_node, pref_token), dim=1)
         # shape: (batch, problem+1, embedding)
 
         for layer in self.layers:
@@ -151,6 +153,7 @@ class EncoderLayer(nn.Module):
         head_num = self.model_params['head_num']
         qkv_dim = self.model_params['qkv_dim']
 
+        self.film = nn.Linear(embedding_dim, 2 * embedding_dim, bias=False)
         self.Wq = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wk = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
         self.Wv = nn.Linear(embedding_dim, head_num * qkv_dim, bias=False)
@@ -169,9 +172,12 @@ class EncoderLayer(nn.Module):
         # input.shape: (batch, problem, EMBEDDING_DIM)
         head_num = self.model_params['head_num']
 
-        q = reshape_by_heads(self.Wq(input1), head_num=head_num)
-        k = reshape_by_heads(self.Wk(input1), head_num=head_num)
-        v = reshape_by_heads(self.Wv(input1), head_num=head_num)
+        pref_token = input1[:, -1:]
+        gamma, beta = self.film(pref_token).chunk(2, dim=-1)
+        conditioned = torch.cat((gamma * input1[:, :-1] + beta, pref_token), dim=1)
+        q = reshape_by_heads(self.Wq(conditioned), head_num=head_num)
+        k = reshape_by_heads(self.Wk(conditioned), head_num=head_num)
+        v = reshape_by_heads(self.Wv(conditioned), head_num=head_num)
         # q shape: (batch, HEAD_NUM, problem, KEY_DIM)
 
         if self.model_params['norm_loc'] == "norm_last":
@@ -224,7 +230,7 @@ class MTL_Decoder(nn.Module):
         self.k = reshape_by_heads(self.Wk(encoded_nodes), head_num=head_num)
         self.v = reshape_by_heads(self.Wv(encoded_nodes), head_num=head_num)
         # shape: (batch, head_num, problem+1, qkv_dim)
-        self.single_head_key = encoded_nodes.transpose(1, 2)
+        self.single_head_key = encoded_nodes[:, :-1].transpose(1, 2)
         # shape: (batch, embedding, problem+1)
 
     def set_q1(self, encoded_q1):
@@ -259,7 +265,8 @@ class MTL_Decoder(nn.Module):
         q = q_last
         # shape: (batch, head_num, pomo, qkv_dim)
 
-        out_concat = multi_head_attention(q, self.k, self.v, rank3_ninf_mask=ninf_mask)
+        context_mask = F.pad(ninf_mask, (0, 1), value=0)
+        out_concat = multi_head_attention(q, self.k, self.v, rank3_ninf_mask=context_mask)
         # shape: (batch, pomo, head_num*qkv_dim)
 
         mh_atten_out = self.multi_head_combine(out_concat)
