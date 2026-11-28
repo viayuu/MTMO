@@ -14,6 +14,7 @@ def read_epoch(directory):
     progress = json.loads(progress_file.read_text()) if progress_file.exists() else {}
     epoch = int(directory.name.removeprefix('epoch-'))
     steps = progress.get('optimizer_steps', summary.get('optimizer_steps'))
+    probe = progress.get('emnh_probe', {})
     rows = []
     for task in summary['tasks']:
         with np.load(directory / task['candidates'], allow_pickle=False) as archive:
@@ -29,6 +30,9 @@ def read_epoch(directory):
                          reference_total=task['reference'][0], reference_longest=task['reference'][1],
                          data_sha256=task['data_sha256'], mean_front_hv=task['mean_front_hv'],
                          mean_instance_hv=task['mean_instance_hv'],
+                         mean_points_outside_reference=task['mean_points_outside_reference'],
+                         emnh_probe_depth=probe.get('depth'), emnh_probe_steps_per_child=probe.get('steps_per_child'),
+                         emnh_probe_batch_size=probe.get('batch_size'),
                          total_at_weight_1_0=front[total_index, 0], longest_at_weight_1_0=front[total_index, 1],
                          total_at_weight_0_1=front[longest_index, 0], longest_at_weight_0_1=front[longest_index, 1]))
     return rows
@@ -39,12 +43,20 @@ def markdown(epochs):
     last = latest[0]
     step_text = last['optimizer_steps'] if last['optimizer_steps'] is not None else '未记录'
     lines = [f"# {last['method']} 验证进度", '',
-             f"最新已评测 checkpoint 为第 {last['epoch']} 轮，累计训练优化步数为 {step_text}。",
-             '', 'HV 均已归一化，越大越好。端点按（总路程，最长单车路程）列出，两项均越小越好。',
-             '每项任务先对实例取平均，组内各任务等权。', '',
-             '## 最新 checkpoint', '',
-             '| 任务 | 分组 | 平均前沿 HV | 逐实例 HV 均值 | 偏好 (1,0) | 偏好 (0,1) |',
-             '|---|---|---:|---:|---:|---:|']
+             f"最新已评测 checkpoint 为第 {last['epoch']} 轮，累计训练优化步数为 {step_text}。"]
+    protocols = {(r['n'], r['instances'], r['preferences'], r['pomo'], r['augmentation']) for r in latest}
+    for n, instances, preferences, pomo, augmentation in sorted(protocols):
+        lines.append(f"N={n}，每任务 {instances} 个验证实例、{preferences} 个偏好、{pomo} 个 POMO 起点、{augmentation} 倍增强。")
+    if last['emnh_probe_depth'] is not None:
+        lines.extend(['', f"本轮用该元训练 checkpoint 独立生成临时偏好策略，层次深度 {last['emnh_probe_depth']}，"
+                      f"每个子模型更新 {last['emnh_probe_steps_per_child']} 步，每批 {last['emnh_probe_batch_size']} 个训练实例。"
+                      '元训练结束后将使用六层微调并生成 101 个偏好策略。'])
+    lines.extend(['', 'HV 均已归一化，越大越好。端点按（总路程，最长单车路程）列出，两项均越小越好。',
+                  '每项任务先对实例取平均，组内各任务等权。任一目标达到或超过参考坐标时，该偏好点计入框外或边界。全部点都计入时，平均前沿 HV 为零。',
+                  '与单目标 MTPOMO 比较总路程端点时，请匹配 history.csv 的实例哈希、起点数和增强设置。', '',
+                  '## 最新 checkpoint', '',
+                  '| 任务 | 分组 | 平均前沿 HV | 逐实例 HV 均值 | 框外或边界 / 全部点 | 偏好 (1,0) | 偏好 (0,1) |',
+                  '|---|---|---:|---:|---:|---:|---:|'])
     groups = [('seen', '已见'), ('unseen', '未见')]
     for group, label in groups:
         subset = [r for r in latest if r['group'] == group]
@@ -53,8 +65,11 @@ def markdown(epochs):
         metrics = ('mean_front_hv', 'mean_instance_hv', 'total_at_weight_1_0', 'longest_at_weight_1_0',
                    'total_at_weight_0_1', 'longest_at_weight_0_1')
         average = {key: mean(r[key] for r in subset) for key in metrics}
-        for row in subset + [dict(task='**组均值**', **average)]:
+        average.update(task='**组汇总**', mean_points_outside_reference=sum(r['mean_points_outside_reference'] for r in subset),
+                       preferences=sum(r['preferences'] for r in subset))
+        for row in subset + [average]:
             lines.append(f"| {row['task']} | {label} | {row['mean_front_hv']:.3%} | {row['mean_instance_hv']:.3%} | "
+                         f"{row['mean_points_outside_reference']}/{row['preferences']} | "
                          f"({row['total_at_weight_1_0']:.3f}, {row['longest_at_weight_1_0']:.3f}) | "
                          f"({row['total_at_weight_0_1']:.3f}, {row['longest_at_weight_0_1']:.3f}) |")
 
