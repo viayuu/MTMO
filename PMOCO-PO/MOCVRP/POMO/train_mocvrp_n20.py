@@ -18,6 +18,8 @@ sys.path.insert(0, "../..")  # for utils
 ##########################################################################################
 # import
 import logging
+import torch
+import torch.distributed as dist
 from utils.utils import create_logger, copy_all_src
 from MOCVRPTrainer import CVRPTrainer as Trainer, configure_training
 
@@ -57,6 +59,7 @@ trainer_params = {
     'epochs': 200,
     'train_episodes': 100 * 1000,
     'train_batch_size': 64,
+    'preference_count': 1,
     'prev_model_path': None,
     'logging': {
         'model_save_interval': 5,
@@ -91,17 +94,28 @@ def main():
         _set_debug_mode()
 
     configure_training(trainer_params, logger_params)
-    create_logger(**logger_params)
-    _print_config()
+    distributed = int(os.environ.get('WORLD_SIZE', 1)) > 1
+    if distributed:
+        if trainer_params['use_cuda']:
+            trainer_params['cuda_device_num'] = int(os.environ['LOCAL_RANK'])
+            torch.cuda.set_device(trainer_params['cuda_device_num'])
+        dist.init_process_group('nccl' if trainer_params['use_cuda'] else 'gloo')
+    primary = not distributed or dist.get_rank() == 0
+    if primary:
+        create_logger(**logger_params)
+        _print_config()
 
     trainer = Trainer(env_params=env_params,
                       model_params=model_params,
                       optimizer_params=optimizer_params,
                       trainer_params=trainer_params)
 
-    copy_all_src(trainer.result_folder)
+    if primary:
+        copy_all_src(trainer.result_folder)
 
     trainer.run()
+    if distributed:
+        dist.destroy_process_group()
 
 def _set_debug_mode():
     global trainer_params

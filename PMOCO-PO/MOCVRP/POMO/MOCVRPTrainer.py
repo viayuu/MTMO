@@ -1,5 +1,7 @@
 import argparse
 import torch
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel
 import torch.nn.functional as F
 import numpy as np
 from logging import getLogger
@@ -15,7 +17,8 @@ from utils.utils import *
 
 def configure_training(trainer_params, logger_params):
     parser = argparse.ArgumentParser(description='Train the bi-objective PMOCO-PO CVRP solver')
-    parser.add_argument('--k', type=int, default=4, help='Preferences sampled on each graph')
+    parser.add_argument('--k', type=int, default=trainer_params.get('preference_count', 4),
+                        help='Preferences sampled on each graph')
     parser.add_argument('--pairs-per-update', type=int, default=trainer_params['train_batch_size'],
                         help='Graph-preference pairs per optimizer step (N=100 default: 32)')
     parser.add_argument('--pairs-per-epoch', type=int, default=trainer_params['train_episodes'])
@@ -46,6 +49,27 @@ def preference_loss(weighted_cost, log_prob):
     wins = weighted_cost[:, :, None] < weighted_cost[:, None, :]
     delta = log_prob[:, :, None] - log_prob[:, None, :]
     return -(wins * F.logsigmoid(0.03 * delta)).mean()
+
+
+class PolicyRollout(torch.nn.Module):
+    # DDP must see the encoder, hypernetwork and all decoding steps in one forward.
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, env, pref, record_log_prob):
+        reset_state, _, _ = env.reset()
+        self.model.decoder.assign(pref)
+        self.model.pre_forward(reset_state, pref)
+        state, reward, done = env.pre_step()
+        log_prob = pref.new_zeros(env.batch_size, env.pomo_size) if record_log_prob else None
+        while not done:
+            selected, prob = self.model(state)
+            state, reward, done = env.step(selected)
+            if record_log_prob:
+                log_prob = log_prob + prob.log()
+        # env.step has replayed ALL candidates, including each route's return edge.
+        return -reward, log_prob
 
 
 class CVRPTrainer:
@@ -84,7 +108,19 @@ class CVRPTrainer:
         self.scheduler = Scheduler(self.optimizer, **self.optimizer_params['scheduler'])
 
         self.device = device
+        self.world_size = dist.get_world_size() if dist.is_initialized() else 1
+        self.rank = dist.get_rank() if dist.is_initialized() else 0
+        self.rollout = PolicyRollout(self.model)
+        self.train_rollout = self.rollout
+        if self.world_size > 1:
+            self.train_rollout = DistributedDataParallel(
+                self.rollout, device_ids=[device.index] if USE_CUDA else None)
+            if self.rank:
+                # A shared CLI seed must still give each worker distinct graphs and actions.
+                torch.manual_seed((torch.initial_seed() + self.rank) % (2**64))
         self.k = trainer_params.get('preference_count', 4)
+        self.logger.info('Workers=%d, global batch=%d graph-preference pairs, K=%d',
+                         self.world_size, trainer_params['train_batch_size'], self.k)
         self.sampler = PreferenceSampler()
         self.dev_env = Env(**env_params)
         # Separate, repeatable development graphs for locating preference switches.
@@ -108,9 +144,14 @@ class CVRPTrainer:
             self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
             self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
             self.sampler.load_state_dict(checkpoint['preference_sampler'])
-            torch.set_rng_state(checkpoint['cpu_rng'])
-            if USE_CUDA and checkpoint['cuda_rng'] is not None:
-                torch.cuda.set_rng_state(checkpoint['cuda_rng'], device)
+            saved_rng = checkpoint.get('worker_rng', [(checkpoint['cpu_rng'], checkpoint['cuda_rng'])])
+            cpu_rng, cuda_rng = saved_rng[self.rank % len(saved_rng)]
+            torch.set_rng_state(cpu_rng)
+            if USE_CUDA and cuda_rng is not None:
+                torch.cuda.set_rng_state(cuda_rng, device)
+            if self.rank >= len(saved_rng):
+                # Resuming with additional workers: do not replay the same shard's samples.
+                torch.manual_seed(torch.randint(2**31, (), device='cpu').item() + self.rank)
             self.logger.info('Saved Model Loaded !!')
 
         # utility
@@ -129,7 +170,8 @@ class CVRPTrainer:
             self.result_log.append('train_score_obj1', epoch, train_score_obj1)
             self.result_log.append('train_score_obj2', epoch, train_score_obj2)
             self.result_log.append('train_loss', epoch, train_loss)
-            self._refresh_sampler()
+            if self.rank == 0:
+                self._refresh_sampler()
 
             ############################
             # Logs & Checkpoint
@@ -143,6 +185,13 @@ class CVRPTrainer:
             
             # Save Model
             if epoch == self.start_epoch or all_done or (epoch % model_save_interval) == 0:
+                rng = (torch.get_rng_state(), torch.cuda.get_rng_state(self.device) if self.device.type == 'cuda' else None)
+                worker_rng = [rng]
+                if self.world_size > 1:
+                    worker_rng = [None] * self.world_size if self.rank == 0 else None
+                    dist.gather_object(rng, worker_rng, dst=0)
+                if self.rank != 0:
+                    continue
                 self.logger.info("Saving trained_model")
                 checkpoint_dict = {
                     'epoch': epoch,
@@ -152,8 +201,9 @@ class CVRPTrainer:
                     'result_log': (list(self.result_log.keys), self.result_log.data),
                     'model_params': self.model_params,
                     'preference_sampler': self.sampler.state_dict(),
-                    'cpu_rng': torch.get_rng_state(),
-                    'cuda_rng': torch.cuda.get_rng_state(self.device) if self.device.type == 'cuda' else None
+                    'cpu_rng': rng[0],
+                    'cuda_rng': rng[1],
+                    'worker_rng': worker_rng
                 }
                 path = '{}/checkpoint_mocvrp-{}.pt'.format(self.result_folder, epoch)
                 torch.save(checkpoint_dict, path + '.tmp')
@@ -202,36 +252,33 @@ class CVRPTrainer:
 
         return score_AM_obj1.avg, score_AM_obj2.avg, loss_AM.avg
 
-    def _rollout(self, env, pref, record_log_prob):
-        reset_state, _, _ = env.reset()
-        self.model.decoder.assign(pref)
-        self.model.pre_forward(reset_state, pref)
-        state, reward, done = env.pre_step()
-        log_prob = pref.new_zeros(env.batch_size, env.pomo_size) if record_log_prob else None
-        while not done:
-            selected, prob = self.model(state)
-            state, reward, done = env.step(selected)
-            if record_log_prob:
-                log_prob = log_prob + prob.log()
-        # env.step has replayed ALL candidates, including each route's return edge.
-        return -reward, log_prob
-
     def _train_one_batch(self, batch_size, k):
         self.model.train()
-        self.env.load_problems(batch_size)
+        local_size = (batch_size + self.world_size - 1 - self.rank) // self.world_size
+        # On a very short last batch, empty workers still participate in DDP with zero weight.
+        self.env.load_problems(max(1, local_size))
+        worker_weight = self.world_size * local_size / batch_size
         self.optimizer.zero_grad()
         totals = torch.zeros(3, device=self.device)
-        for t in self.sampler.sample(k):
-            pref = totals.new_tensor([t, 1 - t])
-            costs, log_prob = self._rollout(self.env, pref, record_log_prob=True)
+        if self.rank == 0:
+            preferences = totals.new_tensor([(t, 1 - t) for t in self.sampler.sample(k)])
+        else:
+            preferences = totals.new_empty((k, 2))
+        if self.world_size > 1:
+            dist.broadcast(preferences, src=0)
+        for pref in preferences:
+            costs, log_prob = self.train_rollout(self.env, pref, record_log_prob=True)
             weighted_cost = (costs * pref).sum(dim=-1)
             loss = preference_loss(weighted_cost, log_prob)
-            (loss / k).backward()  # One optimizer update for the K preference groups.
+            (loss * (worker_weight / k)).backward()  # One optimizer update for the K preference groups.
             best = weighted_cost.argmin(dim=1)
-            totals[:2] += costs[torch.arange(batch_size, device=self.device), best].mean(dim=0)
+            totals[:2] += costs[torch.arange(self.env.batch_size, device=self.device), best].mean(dim=0)
             totals[2] += loss.detach()
         self.optimizer.step()
-        return (totals / k).tolist()
+        totals *= local_size
+        if self.world_size > 1:
+            dist.all_reduce(totals)
+        return (totals / (batch_size * k)).tolist()
 
     @torch.no_grad()
     def _refresh_sampler(self):
@@ -239,6 +286,6 @@ class CVRPTrainer:
         candidates = []
         for t in (0., .25, .5, .75, 1.):
             pref = torch.tensor([t, 1 - t], device=self.device)
-            costs, _ = self._rollout(self.dev_env, pref, record_log_prob=False)
+            costs, _ = self.rollout(self.dev_env, pref, record_log_prob=False)
             candidates.append(costs)
         self.sampler.update(torch.cat(candidates, dim=1).cpu().numpy())

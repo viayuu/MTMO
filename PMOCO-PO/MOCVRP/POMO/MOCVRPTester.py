@@ -11,7 +11,7 @@ from MOCVRProblemDef import augment_xy_data_by_8_fold, get_random_problems
 
 
 AUTHOR_DATA = Path(__file__).resolve().parents[3] / 'downloads/mtpomo_paper/testdata_cvrp_size100.pt'
-REFERENCES = {20: (15., 3.), 50: (40., 3.), 100: (80., 4.)}
+REFERENCES = {20: (30., 4.), 50: (40., 3.), 100: (80., 4.)}
 
 
 def select_candidates(costs, pref, aug_factor, batch_size):
