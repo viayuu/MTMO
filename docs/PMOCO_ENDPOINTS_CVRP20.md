@@ -6,9 +6,9 @@
 |---|---|---|
 | original | 按 PMOCO 官方代码取两个独立均匀随机数，再除以两数之和 | 官方 PMOCO |
 | boundary | 25% 取 `(1,0)`，25% 取 `(0,1)`，50% 按官方方式抽取双目标偏好 | 官方 PMOCO |
-| task | 与 boundary 使用同一种子、相同顺序的偏好 | 共享官方 PMOCO，在 encoder 第一个 attention block 前按 D、M、DM 三个离散任务选用对应的残差 adapter |
+| task | 与 boundary 使用同一种子、相同顺序的偏好 | 在仓库节点的 embedding 上加一个 D、M 或 DM 的任务向量，三种任务共享整个 encoder 和 decoder |
 
-两个精确端点分别对应 D 任务（总路程）和 M 任务（最长路线）。两个权重均为正时对应 DM 任务。task 的每个 adapter 为 `128 → 32 → 128`，中间使用 ReLU，输出层从零初始化。三组共享同样的骨干初始参数、训练实例序列、官方 decoder 和超网络。boundary 与 original 之差考察端点采样，task 与 boundary 之差考察相同端点曝光量下加入任务专属参数的效果。
+两个精确端点分别对应 D 任务（总路程）和 M 任务（最长路线）。两个权重均为正时对应 DM 任务。任务标识查表得到三个零初始化的 128 维向量之一，共新增 384 个可训练参数。每个客户通过对仓库节点的 attention 获得任务信息。三组共享同样的骨干初始参数、训练实例序列、官方 decoder 和超网络。boundary 与 original 之差考察端点采样，task 与 boundary 之差考察相同端点曝光量下显式输入任务身份的效果。
 
 ## 训练
 
