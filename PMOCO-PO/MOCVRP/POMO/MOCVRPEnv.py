@@ -205,7 +205,8 @@ class CVRPEnv:
         ordered_seq = all_xy.gather(dim=2, index=gathering_index)
         # shape: (batch, pomo, selected_list_length, 2)
 
-        rolled_seq = ordered_seq.roll(dims=2, shifts=-1)
+        # Align each leg with its arrival node, including the return to the depot.
+        rolled_seq = ordered_seq.roll(dims=2, shifts=1)
         segment_lengths = ((ordered_seq-rolled_seq)**2).sum(3).sqrt()
         # shape: (batch, pomo, selected_list_length)
 

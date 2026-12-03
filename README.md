@@ -11,6 +11,8 @@ MVMoE 与 PMOCO 的研究初始化工作区。两个项目的作者源码按下�
 
 PMSA 的单、双、三目标 CVRP 实现在 [PMSA 多目标 CVRP](PMSA/PMSA-main/MOCVRP/README.md)，含训练、恢复 checkpoint 和普通 HV 评测命令。
 
+[PMOCO-PO 双目标 CVRP](PMOCO-PO/MOCVRP/README.md) 在独立的 PMOCO 副本上实现 encoder 前任务 adapter、分层偏好采样和全配对 PO，使用官方 decoder 和超网络。
+
 ## 保存范围
 
 Git 跟踪两个项目的源码、原始 README 和 MIT 许可证、小型方法示意图、论文引用、下载脚本和校验清单。模型、数据集、基线结果、论文 PDF、论文源码压缩包及解压目录、海报和运行缓存由 [.gitignore](.gitignore) 排除，并保留在下载机器本地。

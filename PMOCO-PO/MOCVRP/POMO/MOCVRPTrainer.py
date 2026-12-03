@@ -1,14 +1,52 @@
+import argparse
 import torch
+import torch.nn.functional as F
 import numpy as np
 from logging import getLogger
 
 from MOCVRPEnv import CVRPEnv as Env
 from MOCVRPModel import CVRPModel as Model
+from preference_sampling import PreferenceSampler
 
 from torch.optim import Adam as Optimizer
 from torch.optim.lr_scheduler import MultiStepLR as Scheduler
 
 from utils.utils import *
+
+def configure_training(trainer_params, logger_params):
+    parser = argparse.ArgumentParser(description='Train the bi-objective PMOCO-PO CVRP solver')
+    parser.add_argument('--k', type=int, default=4, help='Preferences sampled on each graph')
+    parser.add_argument('--pairs-per-update', type=int, default=trainer_params['train_batch_size'],
+                        help='Graph-preference pairs per optimizer step (N=100 default: 32)')
+    parser.add_argument('--pairs-per-epoch', type=int, default=trainer_params['train_episodes'])
+    parser.add_argument('--epochs', type=int, default=trainer_params['epochs'])
+    parser.add_argument('--device', default=None, help='For example cuda:0 or cpu')
+    parser.add_argument('--seed', type=int)
+    parser.add_argument('--output', help='Run directory, relative to this script or absolute')
+    parser.add_argument('--resume', help='Resume a PMOCO-PO epoch checkpoint')
+    args = parser.parse_args()
+    if min(args.k, args.pairs_per_update, args.pairs_per_epoch, args.epochs) < 1 or args.k > args.pairs_per_update:
+        parser.error('Use positive budgets and K <= pairs per update')
+    trainer_params.update(preference_count=args.k, train_episodes=args.pairs_per_epoch,
+                          train_batch_size=args.pairs_per_update, epochs=args.epochs)
+    if args.device:
+        device = torch.device(args.device)
+        trainer_params.update(use_cuda=device.type == 'cuda', cuda_device_num=device.index or 0)
+    if args.seed is not None:
+        np.random.seed(args.seed)
+        torch.manual_seed(args.seed)
+    if args.output:
+        logger_params['log_file']['filepath'] = args.output
+    if args.resume:
+        trainer_params['model_load'] = {'enable': True, 'file': args.resume}
+
+
+def preference_loss(weighted_cost, log_prob):
+    # One comparison per strict win, with the original PoMtVRS B x P x P mean.
+    wins = weighted_cost[:, :, None] < weighted_cost[:, None, :]
+    delta = log_prob[:, :, None] - log_prob[:, None, :]
+    return -(wins * F.logsigmoid(0.03 * delta)).mean()
+
 
 class CVRPTrainer:
     def __init__(self,
@@ -45,17 +83,34 @@ class CVRPTrainer:
         self.optimizer = Optimizer(self.model.parameters(), **self.optimizer_params['optimizer'])
         self.scheduler = Scheduler(self.optimizer, **self.optimizer_params['scheduler'])
 
+        self.device = device
+        self.k = trainer_params.get('preference_count', 4)
+        self.sampler = PreferenceSampler()
+        self.dev_env = Env(**env_params)
+        # Separate, repeatable development graphs for locating preference switches.
+        devices = [device.index] if USE_CUDA else []
+        with torch.random.fork_rng(devices=devices):
+            torch.random.default_generator.manual_seed(7283)
+            if USE_CUDA:
+                torch.cuda.manual_seed(7283)
+            self.dev_env.load_problems(8)
+
         # Restore
         self.start_epoch = 1
         model_load = trainer_params['model_load']
         if model_load['enable']:
-            checkpoint_fullname = '{path}/checkpoint_mocvrp-{epoch}.pt'.format(**model_load)
-            checkpoint = torch.load(checkpoint_fullname, map_location=device)
+            checkpoint_fullname = model_load.get('file') or '{path}/checkpoint_mocvrp-{epoch}.pt'.format(**model_load)
+            checkpoint = torch.load(checkpoint_fullname, map_location='cpu', weights_only=True)
             self.model.load_state_dict(checkpoint['model_state_dict'])
-            self.start_epoch = 1 + model_load['epoch']
-            self.result_log.set_raw_data(checkpoint['result_log'])
+            self.start_epoch = 1 + checkpoint['epoch']
+            keys, values = checkpoint['result_log']
+            self.result_log.set_raw_data((set(keys), values))
             self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-            self.scheduler.last_epoch = model_load['epoch']-1
+            self.scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+            self.sampler.load_state_dict(checkpoint['preference_sampler'])
+            torch.set_rng_state(checkpoint['cpu_rng'])
+            if USE_CUDA and checkpoint['cuda_rng'] is not None:
+                torch.cuda.set_rng_state(checkpoint['cuda_rng'], device)
             self.logger.info('Saved Model Loaded !!')
 
         # utility
@@ -74,6 +129,7 @@ class CVRPTrainer:
             self.result_log.append('train_score_obj1', epoch, train_score_obj1)
             self.result_log.append('train_score_obj2', epoch, train_score_obj2)
             self.result_log.append('train_loss', epoch, train_loss)
+            self._refresh_sampler()
 
             ############################
             # Logs & Checkpoint
@@ -93,9 +149,15 @@ class CVRPTrainer:
                     'model_state_dict': self.model.state_dict(),
                     'optimizer_state_dict': self.optimizer.state_dict(),
                     'scheduler_state_dict': self.scheduler.state_dict(),
-                    'result_log': self.result_log.get_raw_data()
+                    'result_log': (list(self.result_log.keys), self.result_log.data),
+                    'model_params': self.model_params,
+                    'preference_sampler': self.sampler.state_dict(),
+                    'cpu_rng': torch.get_rng_state(),
+                    'cuda_rng': torch.cuda.get_rng_state(self.device) if self.device.type == 'cuda' else None
                 }
-                torch.save(checkpoint_dict, '{}/checkpoint_mocvrp-{}.pt'.format(self.result_folder, epoch))
+                path = '{}/checkpoint_mocvrp-{}.pt'.format(self.result_folder, epoch)
+                torch.save(checkpoint_dict, path + '.tmp')
+                os.replace(path + '.tmp', path)
 
             # All-done announcement
             if all_done:
@@ -115,15 +177,15 @@ class CVRPTrainer:
         loop_cnt = 0
         while episode < train_num_episode:
 
-            remaining = train_num_episode - episode
-            batch_size = min(self.trainer_params['train_batch_size'], remaining)
-
-            avg_score_obj1, avg_score_obj2, avg_loss = self._train_one_batch(batch_size)
-            score_AM_obj1.update(avg_score_obj1, batch_size)
-            score_AM_obj2.update(avg_score_obj2, batch_size)
-            loss_AM.update(avg_loss, batch_size)
-
-            episode += batch_size
+            pair_budget = min(self.trainer_params['train_batch_size'], train_num_episode - episode)
+            k = min(self.k, pair_budget)
+            batch_size = pair_budget // k
+            pairs = batch_size * k
+            avg_score_obj1, avg_score_obj2, avg_loss = self._train_one_batch(batch_size, k)
+            score_AM_obj1.update(avg_score_obj1, pairs)
+            score_AM_obj2.update(avg_score_obj2, pairs)
+            loss_AM.update(avg_loss, pairs)
+            episode += pairs
 
             # Log First 10 Batch, only at the first epoch
             if epoch == self.start_epoch:
@@ -140,74 +202,43 @@ class CVRPTrainer:
 
         return score_AM_obj1.avg, score_AM_obj2.avg, loss_AM.avg
 
-    def _train_one_batch(self, batch_size):
-
-        # Prep
-        ###############################################
-        self.model.train()
-        self.env.load_problems(batch_size)
-      
-        pref = torch.rand([2])
-        pref = pref / torch.sum(pref)
-        
-        reset_state, _, _ = self.env.reset()
-        
+    def _rollout(self, env, pref, record_log_prob):
+        reset_state, _, _ = env.reset()
         self.model.decoder.assign(pref)
-        self.model.pre_forward(reset_state)
-        
-        prob_list = torch.zeros(size=(batch_size, self.env.pomo_size, 0))
-        selected_list = torch.zeros(size=(batch_size, self.env.pomo_size, 0))
-        # shape: (batch, pomo, 0~problem)
-
-        # POMO Rollout
-        ###############################################
-        state, reward, done = self.env.pre_step()
-        
+        self.model.pre_forward(reset_state, pref)
+        state, reward, done = env.pre_step()
+        log_prob = pref.new_zeros(env.batch_size, env.pomo_size) if record_log_prob else None
         while not done:
             selected, prob = self.model(state)
-            # shape: (batch, pomo)
-            
-            state, reward, done = self.env.step(selected)
-            prob_list = torch.cat((prob_list, prob[:, :, None]), dim=2)
-            selected_list = torch.cat((selected_list, selected[:, :, None]), dim=2)
-            
-        # Loss
-        ###############################################
-        # reward was negative, here we set it to positive to calculate TCH
-        reward = - reward
-        z = torch.ones(reward.shape).cuda() * 0.0
-        tch_reward = pref * (reward - z)      
-        tch_reward , _ = tch_reward.max(dim = 2)
-        tch_reward = tch_reward
-        
-        # set back reward and group_reward to negative
-        reward = -reward
-        tch_reward = -tch_reward
-    
-        log_prob = prob_list.log().sum(dim=2)
-        ## shape = (batch, group)
+            state, reward, done = env.step(selected)
+            if record_log_prob:
+                log_prob = log_prob + prob.log()
+        # env.step has replayed ALL candidates, including each route's return edge.
+        return -reward, log_prob
 
-        tch_advantage = tch_reward - tch_reward.mean(dim=1, keepdim=True)
-
-        tch_loss = -tch_advantage * log_prob # Minus Sign
-        # shape = (batch, group)
-        loss_mean = tch_loss.mean()
-    
-        # Score
-        ###############################################
-        _ , max_idx = tch_reward.max(dim=1)
-        max_idx = max_idx.reshape(max_idx.shape[0],1)
-        max_reward_obj1 = reward[:,:,0].gather(1, max_idx)
-        max_reward_obj2 = reward[:,:,1].gather(1, max_idx)
-        
-        score_mean_obj1 = - max_reward_obj1.float().mean()
-        score_mean_obj2 = - max_reward_obj2.float().mean()
-
-        # Step & Return
-        ################################################
-        self.model.zero_grad()
-        loss_mean.backward()
+    def _train_one_batch(self, batch_size, k):
+        self.model.train()
+        self.env.load_problems(batch_size)
+        self.optimizer.zero_grad()
+        totals = torch.zeros(3, device=self.device)
+        for t in self.sampler.sample(k):
+            pref = totals.new_tensor([t, 1 - t])
+            costs, log_prob = self._rollout(self.env, pref, record_log_prob=True)
+            weighted_cost = (costs * pref).sum(dim=-1)
+            loss = preference_loss(weighted_cost, log_prob)
+            (loss / k).backward()  # One optimizer update for the K preference groups.
+            best = weighted_cost.argmin(dim=1)
+            totals[:2] += costs[torch.arange(batch_size, device=self.device), best].mean(dim=0)
+            totals[2] += loss.detach()
         self.optimizer.step()
-            
-       
-        return score_mean_obj1.item(), score_mean_obj2.item(), loss_mean.item()
+        return (totals / k).tolist()
+
+    @torch.no_grad()
+    def _refresh_sampler(self):
+        self.model.eval()
+        candidates = []
+        for t in (0., .25, .5, .75, 1.):
+            pref = torch.tensor([t, 1 - t], device=self.device)
+            costs, _ = self._rollout(self.dev_env, pref, record_log_prob=False)
+            candidates.append(costs)
+        self.sampler.update(torch.cat(candidates, dim=1).cpu().numpy())

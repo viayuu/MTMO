@@ -14,7 +14,7 @@ class CVRPModel(nn.Module):
         self.encoded_nodes = None
         # shape: (batch, problem+1, EMBEDDING_DIM)
 
-    def pre_forward(self, reset_state):
+    def pre_forward(self, reset_state, pref):
         depot_xy = reset_state.depot_xy
         # shape: (batch, 1, 2)
         node_xy = reset_state.node_xy
@@ -24,7 +24,7 @@ class CVRPModel(nn.Module):
         node_xy_demand = torch.cat((node_xy, node_demand[:, :, None]), dim=2)
         # shape: (batch, problem, 3)
 
-        self.encoded_nodes = self.encoder(depot_xy, node_xy_demand)
+        self.encoded_nodes = self.encoder(depot_xy, node_xy_demand, pref)
         # shape: (batch, problem+1, embedding)
         self.decoder.set_kv(self.encoded_nodes)
 
@@ -87,6 +87,16 @@ def _get_encoding(encoded_nodes, node_index_to_pick):
 # ENCODER
 ########################################
 
+class TaskAdapter(nn.Sequential):
+    def __init__(self, embedding_dim):
+        bottleneck = max(1, embedding_dim // 4)
+        super().__init__(nn.Linear(embedding_dim, bottleneck), nn.ReLU(),
+                         nn.Linear(bottleneck, embedding_dim))
+        # An untrained adapter leaves the original node embeddings intact.
+        nn.init.zeros_(self[-1].weight)
+        nn.init.zeros_(self[-1].bias)
+
+
 class CVRP_Encoder(nn.Module):
     def __init__(self, **model_params):
         super().__init__()
@@ -96,9 +106,12 @@ class CVRP_Encoder(nn.Module):
 
         self.embedding_depot = nn.Linear(2, embedding_dim)
         self.embedding_node = nn.Linear(3, embedding_dim)
+        self.distance_adapter = TaskAdapter(embedding_dim)
+        self.makespan_adapter = TaskAdapter(embedding_dim)
+        self.joint_adapter = TaskAdapter(embedding_dim)
         self.layers = nn.ModuleList([EncoderLayer(**model_params) for _ in range(encoder_layer_num)])
 
-    def forward(self, depot_xy, node_xy_demand):
+    def forward(self, depot_xy, node_xy_demand, pref):
         # depot_xy.shape: (batch, 1, 2)
         # node_xy_demand.shape: (batch, problem, 3)
 
@@ -107,7 +120,10 @@ class CVRP_Encoder(nn.Module):
         embedded_node = self.embedding_node(node_xy_demand)
         # shape: (batch, problem, embedding)
 
-        out = torch.cat((embedded_depot, embedded_node), dim=1)
+        nodes = torch.cat((embedded_depot, embedded_node), dim=1)
+        wd, wm = pref.unbind()
+        out = (nodes + wd * self.distance_adapter(nodes) + wm * self.makespan_adapter(nodes)
+               + 4 * wd * wm * self.joint_adapter(nodes))
         # shape: (batch, problem+1, embedding)
 
         for layer in self.layers:

@@ -19,7 +19,7 @@ sys.path.insert(0, "../..")  # for utils
 # import
 import logging
 from utils.utils import create_logger, copy_all_src
-from MOCVRPTrainer import CVRPTrainer as Trainer
+from MOCVRPTrainer import CVRPTrainer as Trainer, configure_training
 
 
 ##########################################################################################
@@ -90,6 +90,7 @@ def main():
     if DEBUG_MODE:
         _set_debug_mode()
 
+    configure_training(trainer_params, logger_params)
     create_logger(**logger_params)
     _print_config()
 
@@ -112,7 +113,7 @@ def _set_debug_mode():
 def _print_config():
     logger = logging.getLogger('root')
     logger.info('DEBUG_MODE: {}'.format(DEBUG_MODE))
-    logger.info('USE_CUDA: {}, CUDA_DEVICE_NUM: {}'.format(USE_CUDA, CUDA_DEVICE_NUM))
+    logger.info('USE_CUDA: {}, CUDA_DEVICE_NUM: {}'.format(trainer_params['use_cuda'], trainer_params['cuda_device_num']))
     [logger.info(g_key + "{}".format(globals()[g_key])) for g_key in globals().keys() if g_key.endswith('params')]
 
 ##########################################################################################

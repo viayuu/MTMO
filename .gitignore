@@ -11,6 +11,7 @@
 /MTMO/results/
 /MTMO/assets/Poster_ICML24.*
 /PMOCO/**/POMO/result/
+/PMOCO-PO/**/POMO/result/
 *.pkl
 *.pickle
 *.npy
