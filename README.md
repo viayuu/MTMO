@@ -9,6 +9,8 @@ MVMoE 与 PMOCO 的研究初始化工作区。两个项目的作者源码按下�
 | [Routing-MVMoE](Routing-MVMoE/) | [RoyalSkye/Routing-MVMoE](https://github.com/RoyalSkye/Routing-MVMoE) | `af29e5af0595f94f3ecc3bc46d72df1089a62682` |
 | [PMOCO](PMOCO/) | [Xi-L/PMOCO](https://github.com/Xi-L/PMOCO) | `8e734c819b0adaa2851c51ac800df5c5c7d5bbb6` |
 
+PMSA 的单、双、三目标 CVRP 实现在 [PMSA 多目标 CVRP](PMSA/PMSA-main/MOCVRP/README.md)，含训练、恢复 checkpoint 和普通 HV 评测命令。
+
 ## 保存范围
 
 Git 跟踪两个项目的源码、原始 README 和 MIT 许可证、小型方法示意图、论文引用、下载脚本和校验清单。模型、数据集、基线结果、论文 PDF、论文源码压缩包及解压目录、海报和运行缓存由 [.gitignore](.gitignore) 排除，并保留在下载机器本地。
