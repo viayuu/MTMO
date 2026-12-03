@@ -10,6 +10,12 @@
       "directory": "PMOCO",
       "url": "https://github.com/Xi-L/PMOCO.git",
       "commit": "8e734c819b0adaa2851c51ac800df5c5c7d5bbb6"
+    },
+    {
+      "directory": "PMSA",
+      "url": "https://github.com/RongshengJia/PMSA.git",
+      "commit": "c4dc1607315b1449ccd607e45da774d2ff961f9f",
+      "snapshot_date": "2026-12-03"
     }
   ]
 }
