@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 # MVMoE rows in the MTMO2 epoch-5000 evaluation. Only the HV reference rectangles are reused.
-REFERENCE_SOURCE = 'MTMO2/results/mtmo2/validation/20261128_161315_epoch5000/metrics.csv'
+REFERENCE_SOURCE = 'MTPOMO-PMOCO/results/mtmo2/validation/20261128_161315_epoch5000/metrics.csv'
 REFERENCES = {
     'CVRP': [60, 3], 'OVRP': [34, 2], 'VRPB': [65, 3], 'VRPL': [60, 3],
     'VRPTW': [57, 3], 'OVRPTW': [32, 2], 'OVRPB': [38, 3], 'OVRPL': [33, 2],

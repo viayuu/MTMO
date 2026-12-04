@@ -2,7 +2,7 @@
 
 本文记录提交 `44cdccd` 与运行 `mtmo_n100_seed2023` 的历史配置。当前版本使用[PMOCO 对齐清单](MTMO_PMOCO_ALIGNMENT.md)及独立运行目录。
 
-2026-11-18。实施基于当前 backbone 设计，副本为 `MTMO/`；原 `Routing-MVMoE/` 与 `PMOCO/` 保留原样。
+2026-11-18。实施基于当前 backbone 设计，开发副本当时名为 `MTMO/`，现位于 `MVMoE-PMOCO/`；原 `Routing-MVMoE/` 与 `PMOCO/` 保留原样。
 
 ## 基线与改动
 
@@ -22,7 +22,7 @@
 
 ## 完整执行协议
 
-本次运行的冻结配置为 `runs/mtmo_n100_seed2023/protocol.json`：
+本次运行的冻结配置为 `MVMoE-PMOCO/runs/mtmo_n100_seed2023/protocol.json`：
 
 - 正式尺度校准：六个训练任务各256个在线实例、原MVMoE参考策略、正确路线目标，冻结后所有任务/规模共用。
 - 从头训练：N100、原六任务、5000 epochs × 20000实例 = 100,000,000实例，seed2023，全局batch128，原Adam及学习率衰减。
@@ -37,7 +37,7 @@
 source /public/home/shiys/miniconda3/etc/profile.d/conda.sh
 conda activate easynco
 cd /public/home/shiys/MTMO
-python scripts/supervise_mtmo.py --run_dir runs/mtmo_n100_seed2023
+python scripts/supervise_mtmo.py --run_dir MVMoE-PMOCO/runs/mtmo_n100_seed2023
 ```
 
 长任务放在专用tmux。计算命令统一通过已有Slurm job1465进入gpu03，两卡已核验。完整源码、原参考模型源码和checkpoint在run目录冻结，训练评测都使用该快照。
@@ -49,7 +49,7 @@ python scripts/supervise_mtmo.py --run_dir runs/mtmo_n100_seed2023
 - `evaluation/`：逐实例目标、路线、hash和审计结果。
 - `report/REPORT.md`：完成后生成的报告、CSV与图。
 
-进度：`python scripts/mtmo_status.py runs/mtmo_n100_seed2023`。
+进度：`python scripts/mtmo_status.py MVMoE-PMOCO/runs/mtmo_n100_seed2023`。
 
 重启采用相同命令，会恢复冻结源码和精确训练断点，并检查已完成评测的配置、源码、数据和结果hash。监督器只对有限次数的调度/网络暂时故障恢复；数值错误、目标错误和OOM会保留错误并停止。
 

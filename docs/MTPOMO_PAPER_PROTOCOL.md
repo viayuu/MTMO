@@ -29,10 +29,10 @@ SHA-256 为 `172423c0031c9aa1c5b9ac891fa838f32a959ef63b9dfeaa9892beed2d426caf`�
 从仓库根目录为每种方法各启动三个独立进程，替换方法、输出路径并设置最终评测的可见 GPU。训练从源码快照启动时，传入相应的 `--train-source`，第二个源码根目录参数用于定位论文评测代码。
 
 ```bash
-python scripts/watch_mtpomo_paper.py WE runs/we_n100 . \
+python scripts/watch_mtpomo_paper.py WE MTPOMO-WE/runs/we_n100 . \
   --author-data downloads/mtpomo_paper/testdata_cvrp_size100.pt --data-root Routing-MVMoE/data
-python scripts/watch_mtpomo_paper.py WE runs/we_n100 . --midpoint-tasks \
+python scripts/watch_mtpomo_paper.py WE MTPOMO-WE/runs/we_n100 . --midpoint-tasks \
   --author-data downloads/mtpomo_paper/testdata_cvrp_size100.pt --data-root Routing-MVMoE/data
-CUDA_VISIBLE_DEVICES=0 python scripts/watch_mtpomo_paper.py WE runs/we_n100 . --final \
+CUDA_VISIBLE_DEVICES=0 python scripts/watch_mtpomo_paper.py WE MTPOMO-WE/runs/we_n100 . --final \
   --author-data downloads/mtpomo_paper/testdata_cvrp_size100.pt --data-root Routing-MVMoE/data
 ```

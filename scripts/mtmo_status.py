@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('run_dir', nargs='?', default='runs/mtmo_pmoco_n100_seed2023')
+parser.add_argument('run_dir', nargs='?', default='MVMoE-PMOCO/runs/mtmo_pmoco_n100_seed2023')
 args = parser.parse_args()
 root = Path(args.run_dir)
 status = json.loads((root / 'status.json').read_text()) if (root / 'status.json').exists() else {'status': 'not_started'}

@@ -9,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--run_dir', default='runs/mtmo_pmoco_n100_seed2023')
+parser.add_argument('--run_dir', default='MVMoE-PMOCO/runs/mtmo_pmoco_n100_seed2023')
 parser.add_argument('--max_attempts', type=int, default=3)
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]

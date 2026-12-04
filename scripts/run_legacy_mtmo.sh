@@ -5,7 +5,7 @@ cd "$MTMO_ROOT"
 source /public/home/shiys/miniconda3/etc/profile.d/conda.sh
 conda activate easynco
 export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 PYTHONUNBUFFERED=1
-RUN_DIR="${1:-$MTMO_ROOT/runs/mtmo_n100_seed2023}"
+RUN_DIR="${1:-$MTMO_ROOT/MVMoE-PMOCO/runs/mtmo_n100_seed2023}"
 mkdir -p "$RUN_DIR"
 RUN_DIR="$(cd "$RUN_DIR" && pwd)"
 exec 9>"$RUN_DIR/pipeline.lock"
@@ -33,10 +33,12 @@ if [ ! -f "$RUN_DIR/source_manifest.json" ]; then
 import hashlib,json,shutil,subprocess,sys
 from pathlib import Path
 root,run=map(Path,sys.argv[1:])
+development=root/'MVMoE-PMOCO'
 files={}
-for path in sorted((root/'MTMO').rglob('*.py')):
-    if '__pycache__' in path.parts: continue
-    rel=path.relative_to(root/'MTMO'); out=run/'source/MTMO'/rel
+for path in sorted(development.rglob('*.py')):
+    rel=path.relative_to(development)
+    if rel.parts[0]=='runs' or '__pycache__' in rel.parts: continue
+    out=run/'source/MTMO'/rel
     out.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(path,out)
     files[str(rel)]=hashlib.sha256(out.read_bytes()).hexdigest()
 reference={}
@@ -112,7 +114,7 @@ trap '\''kill "$p0" "$p1" 2>/dev/null || true'\'' EXIT
 wait "$p0"
 wait "$p1"
 trap - EXIT
-' _ "$CODE" "$RUN_DIR/training/latest.pt" "$RUN_DIR/evaluation" "$MTMO_ROOT/MTMO/data"
+' _ "$CODE" "$RUN_DIR/training/latest.pt" "$RUN_DIR/evaluation" "$MTMO_ROOT/MVMoE-PMOCO/data"
 STAGE=report
 status running
 python "$RUN_DIR/source/scripts/report_mtmo.py" --run_dir "$RUN_DIR"

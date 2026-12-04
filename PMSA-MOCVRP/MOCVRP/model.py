@@ -1,7 +1,13 @@
+from pathlib import Path
+import sys
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+# Import the structural attention layers directly from the upstream snapshot.
+pmsa_root = Path(__file__).resolve().parents[2] / 'PMSA' / 'PMSA-main'
+sys.path.insert(0, str(pmsa_root))
 from MOTSP.POMO.MOTSPModel import (
     Feed_Forward_Module, TSP_Encoder, _get_encoding, multi_head_attention, reshape_by_heads,
 )

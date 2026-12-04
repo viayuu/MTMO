@@ -13,7 +13,7 @@ from .preferences import TASKS
 
 
 DISTANCE_REFERENCES = {20: 30., 50: 45., 100: 80.}
-AUTHOR_DATA = (Path(__file__).resolve().parents[3] / 'downloads' / 'mtpomo_paper'
+AUTHOR_DATA = (Path(__file__).resolve().parents[2] / 'downloads' / 'mtpomo_paper'
                / 'testdata_cvrp_size100.pt')
 
 

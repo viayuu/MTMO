@@ -135,8 +135,12 @@ class Trainer:
 
     def _record_sources(self):
         root = Path(__file__).resolve().parent
-        files = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-                 for p in sorted(root.rglob('*.py')) if '__pycache__' not in p.parts}
+        files = {}
+        for path in sorted(root.rglob('*.py')):
+            relative = path.relative_to(root)
+            if relative.parts[0] == 'runs' or '__pycache__' in relative.parts:
+                continue
+            files[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
         try:
             revision = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
         except subprocess.CalledProcessError:

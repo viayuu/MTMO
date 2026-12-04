@@ -1,38 +1,6 @@
-# MTMO2 · MT-POMO + PMOCO
+# MVMoE-PMOCO
 
-本目录由 [Routing-MVMoE 的 `af29e5a`](https://github.com/RoyalSkye/Routing-MVMoE/tree/af29e5af0595f94f3ecc3bc46d72df1089a62682) 完整克隆。默认训练稠密的 `MTLModel`。六层编码器、四个动态状态、各任务的可行性约束和 POMO 起点沿用 MT-POMO。偏好超网络为 `2 → 128 → 128 → 8`，两个隐藏层均接 ReLU，四组二维表示分别生成解码器的 Q、K、V、输出矩阵。
-
-### 训练
-
-在本目录运行。默认 N=100，六个训练任务，每轮 20,000 个实例，共 5,000 轮，全局 batch 128。每个 batch 共用一个任务和一个偏好，偏好由两个独立均匀随机数除以其和得到。训练使用零理想点的原始距离 Tchebycheff 回报和同题 POMO 均值基线。每轮保存 `latest.pt`，每 100 轮另存权重快照，可用 `--checkpoint results/mtmo2/latest.pt` 从下一轮继续。
-
-```bash
-conda activate easynco
-python train.py --run_dir results/mtmo2
-```
-
-使用两张卡时，启动命令为 `torchrun --standalone --nproc-per-node=2 train.py --run_dir results/mtmo2`。全局 batch 仍是 128。
-
-### 双目标评测
-
-```bash
-python test.py --checkpoint results/mtmo2/latest.pt --problem ALL --problem_sizes 20 50 100 200 --compare_pmoco
-```
-
-普通 CVRP20/50/100 使用与 PMOCO 生成器一致的固定 200 题，默认 seed 2024。两个模型使用同一批输入张量。N=50/100/200 的其他任务及 CVRP200 使用本仓库固定数据的前 200 题。`--compare_pmoco` 从相邻的 `../PMOCO` 加载对应规模的官方权重、模型和环境，可通过 `--pmoco_root` 指定该作者仓库的位置。要复用此前 CVRP100 复现实验保存的输入张量，可以运行下面的命令。
-
-```bash
-python test.py --checkpoint results/mtmo2/latest.pt --problem CVRP --problem_size 100 --compare_pmoco \
-  --test_set_path ../runs/pmoco_public_reproduction_20261119/inputs/MOCVRP_n100_s0_m200.pt
-```
-
-默认分别运行 1 倍和 8 倍增强。101 个偏好从 `(1,0)` 到 `(0,1)`。每题、每个偏好在全部增强和 POMO 起点中按 Tchebycheff 选择首个最优候选。每个偏好先对实例取均值，再计算均值前沿的归一化 HV。CVRP20/50/100 的参考点分别是 `(15,3)`、`(40,3)`、`(60,3)`，其他情形用同次评测各前沿每维最大值的下一个整数。与 PMOCO 同题评测时，Gap 以 8 倍增强的官方权重结果为基准。
-
-第二目标严格沿用 [PMOCO 公开的仓库位置累计差分](https://github.com/Xi-L/PMOCO/blob/8e734c819b0adaa2851c51ac800df5c5c7d5bbb6/MOCVRP/POMO/MOCVRPEnv.py#L198-L230)。它在仓库处计入驶向下一客户的边，因此调换整车的生成顺序可能改变分数。开放任务先按原环境将回仓边置零，再应用相同差分。该定义贯穿训练、选解和路线复算。
-
-结果在 checkpoint 旁的 `evaluation/` 下。`summary*.json` 保存均值前沿、参考点、HV 和端点，`.npz` 保存逐题目标、原始选点顺序、长度、增强编号和起点编号。用指定的 MVMoE `.pkl` 题集对照求解器时，可同时提供配对的 `--test_set_opt_sol_path`，取 `(1,0)` 端点的逐题总距离 Gap。
-
----
+从 Routing-MVMoE 派生的偏好条件 MoE 实现，原目录名为 `MTMO`。训练入口、两个历史训练目录和评测方法见[工作区说明](../README.md#训练与评测)。
 
 <h1 align="center"> MVMoE: Multi-Task Vehicle Routing Solver with Mixture-of-Experts </h1>
 
@@ -166,3 +134,7 @@ year        ={2024}
 * [ICML 2024 Review](https://github.com/RoyalSkye/Routing-MVMoE/blob/main/assets/Reviews_ICML24.md)
 * https://github.com/yd-kwon/POMO
 * https://github.com/davidmrau/mixture-of-experts
+
+## MTMO development copy
+
+本目录从作者固定版本 `af29e5a` 复制。当前 MTMO 使用 MVMoE/4E 编码器及四专家 Top2 路由。PMOCO 超网络按偏好生成解码器 Q/K/V 及专家矩阵，每个专家独立学习跨偏好共享的偏置。回报采用原始距离上的 Tchebycheff，评测采用总距离和真实最长单车距离。[实现对应关系](../docs/MTMO_PMOCO_ALIGNMENT.md) · [运行配置](../configs/full_n100.json)

@@ -10,7 +10,7 @@
 
 ```bash
 conda activate easynco
-cd PMSA/PMSA-main
+cd PMSA-MOCVRP
 python -m MOCVRP.train --device cuda:0 --output runs/pmsa-cvrp
 ```
 
@@ -36,6 +36,6 @@ python -m MOCVRP.evaluate --device cuda:0 --checkpoint runs/pmsa-cvrp/epoch-0200
   --augmentation 8 --output runs/pmsa-cvrp/hv-8x.json
 ```
 
-默认读工作区的 200 道作者 CVRP100 题，数据获取方式见[原始评测协议](../../../docs/MTPOMO_PAPER_PROTOCOL.md)。`--data FILE` 可指定同格式文件，`--generate --size 100 --instances 200 --seed 1234` 可改用固定种子生成的数据。
+默认读工作区的 200 道作者 CVRP100 题，数据获取方式见[原始评测协议](../../docs/MTPOMO_PAPER_PROTOCOL.md)。`--data FILE` 可指定同格式文件，`--generate --size 100 --instances 200 --seed 1234` 可改用固定种子生成的数据。
 
 按每个偏好在所有起点及增强中选加权成本最小的路线，在每道题的有效目标维度上算普通 HV，除以参考盒体积后对题取平均。单目标用端点的一维 HV，双目标用 101 个等距方向，三目标用 105 个单纯形网格方向。默认评七项，原 Bi-CVRP 比较可加 `--tasks DM`。CVRP100 的 D/M 参考点沿用 `(80,4)`。新增 V 维默认取 `N+1`，是非空路线数的严格上界；普通三维 HV 因此使用 `(80,4,101)`。这个车辆参考点是本项目的选择，跨方法对照时需固定。可用 `--reference D M V` 显式设置。

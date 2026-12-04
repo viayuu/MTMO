@@ -1,6 +1,6 @@
 # MTMO 多目标多任务 backbone 实施清单
 
-本清单已在开发副本 `MTMO/` 实现。新实验的默认运行目录为 `runs/mtmo_pmoco_n100_seed2023`。现有运行 `mtmo_n100_seed2023` 使用提交 `44cdccd` 的冻结源码。多任务模型、训练实例及约束由 MVMoE 提供，偏好条件解码、原始 Tchebycheff 回报和评测流程取自 PMOCO MOCVRP。超网络保留论文的 128 + ReLU，两个距离目标按论文定义计算。
+本清单已在开发副本 `MVMoE-PMOCO/` 实现。新实验的默认运行目录为 `MVMoE-PMOCO/runs/mtmo_pmoco_n100_seed2023`。现有运行 `mtmo_n100_seed2023` 使用提交 `44cdccd` 的冻结源码。多任务模型、训练实例及约束由 MVMoE 提供，偏好条件解码、原始 Tchebycheff 回报和评测流程取自 PMOCO MOCVRP。超网络保留论文的 128 + ReLU，两个距离目标按论文定义计算。
 
 ## 1. 第二目标定为真实最长单车路线距离
 
@@ -13,9 +13,9 @@
 | 先 A，再 B、C | (2.5, 1.875) | (2.5, 2.0) |
 | 先 B、C，再 A | (2.5, 2.125) | (2.5, 2.0) |
 
-以上数值直接取自两个函数的 CPU 输出。最远客户距仓库 1，访问它的闭合路线往返至少为 2。PMOCO 在仓库位置读取累计值时，已经加上了这个仓库**发往下一趟首客户的边**。用这些累计值做差，就把相邻车次的边分错了。MTMO 已经把驶入仓库的边归入刚结束的车次，后续直接复用这一实现。能确认的是公开函数的行为，现有材料不足以认定官方权重训练或论文 Table 2 当时使用了哪个版本。[PMOCO 原函数](../PMOCO/MOCVRP/POMO/MOCVRPEnv.py#L208) · [MTMO 逐步计分](../MTMO/objectives.py#L72) · [MTMO 从完整路线独立复算](../MTMO/objectives.py#L11)
+以上数值直接取自两个函数的 CPU 输出。最远客户距仓库 1，访问它的闭合路线往返至少为 2。PMOCO 在仓库位置读取累计值时，已经加上了这个仓库**发往下一趟首客户的边**。用这些累计值做差，就把相邻车次的边分错了。MTMO 已经把驶入仓库的边归入刚结束的车次，后续直接复用这一实现。能确认的是公开函数的行为，现有材料不足以认定官方权重训练或论文 Table 2 当时使用了哪个版本。[PMOCO 原函数](../PMOCO/MOCVRP/POMO/MOCVRPEnv.py#L208) · [MTMO 逐步计分](../MVMoE-PMOCO/objectives.py#L72) · [MTMO 从完整路线独立复算](../MVMoE-PMOCO/objectives.py#L11)
 
-**路线保存约定。** 保存车次边界和每辆车内部的客户访问顺序，实际生成的节点序列可直接用来重放约束。只交换完整车次的排列，正确的两个距离相同。连续仓库标记和结束后的填充贡献零距离。移除解码器的两个额外输入后，环境仍可用现有里程累计量计算奖励。现有 7 项目标测试全部通过，包含 16 种原环境的逐步计分、终局复算和总距离对照。另用独立的逐趟距离求和，在 40 组随机坐标上分别切换车次排列、开闭路线及逐边舍入，320 次对照全部一致。[目标测试](../MTMO/tests/test_objectives.py#L19)
+**路线保存约定。** 保存车次边界和每辆车内部的客户访问顺序，实际生成的节点序列可直接用来重放约束。只交换完整车次的排列，正确的两个距离相同。连续仓库标记和结束后的填充贡献零距离。移除解码器的两个额外输入后，环境仍可用现有里程累计量计算奖励。现有 7 项目标测试全部通过，包含 16 种原环境的逐步计分、终局复算和总距离对照。另用独立的逐趟距离求和，在 40 组随机坐标上分别切换车次排列、开闭路线及逐边舍入，320 次对照全部一致。[目标测试](../MVMoE-PMOCO/tests/test_objectives.py#L19)
 
 ## 2. 模型与训练定稿
 
@@ -34,26 +34,26 @@
 ## 3. 评测与基线
 
 1. **同题测试。** 按 PMOCO 论文每组 200 道随机题，所有方法、101 个等间隔偏好（含两端点）、无增强和 8 倍增强共享同一批题。普通 CVRP20/50/100 使用 PMOCO 生成器，每个规模固定一次。多任务部分评测 MVMoE 的 16 个任务 × N=50/100/200，其中 CVRP50/100 复用上述普通 CVRP 实例，其余组合取相应 MVMoE 固定文件的前 200 题。N=100 是 MTMO 训练规模，其他规模按规模泛化报告。论文的 200 题与公开示例默认的 100 题应区分。[论文实验及 Table 2](https://arxiv.org/html/2203.15386v2#S6) · [PMOCO 测试脚本](../PMOCO/MOCVRP/POMO/test_mocvrp_n100.py#L53) · [固定测试文件](../downloads/dataset_instances.json)
-2. **按修正目标给全部候选打分，再选路线。** 对 MTMO 和官方 PMOCO 权重，在各自的一次推理中取得每个 POMO 起点、每个增强生成的完整路线。用相同的距离口径得到各候选的 $(f_1,f_2)$，按原始 Tchebycheff 选出首个并列最优项，保存同一候选的路线与两目标。MTMO 沿用逐步计分和独立复算。PMOCO 适配器在作者环境的终局回调中对全部候选计算正确距离，再交给公共选解函数。若已有全部候选可离线重选，只有旧胜者时需重新推理。[PMOCO 原选解顺序](../PMOCO/MOCVRP/POMO/MOCVRPTester.py#L146) · [MTMO 候选及路线](../MTMO/Tester.py#L155)
-3. **主表 HV 和参考点。** 每个偏好先对 200 道题的两个目标分别取均值，再对 101 个均值点计算一次归一化 HV，除以参考矩形面积。使用现有二维 HV 函数。普通 CVRP20/50/100 分别沿用 `(15,3)`、`(40,3)`、`(60,3)`。个别实例超过参考点的某一维，仍计入该偏好的跨题均值。其他任务及 N=200 没有作者给出的数值，沿用项目约定：按同一任务、规模下所有参加 HV 比较的方法及两种增强的均值点范围，每维取严格大于其最大值的最小整数，公布并共用。逐实例 HV 若另报，单列标明。[作者 HV 聚合](../PMOCO/MOCVRP/POMO/test_mocvrp_n100.py#L105) · [作者每偏好的均值](../PMOCO/MOCVRP/POMO/MOCVRPTester.py#L163) · [现有二维 HV 函数](../MTMO/Tester.py#L20)
+2. **按修正目标给全部候选打分，再选路线。** 对 MTMO 和官方 PMOCO 权重，在各自的一次推理中取得每个 POMO 起点、每个增强生成的完整路线。用相同的距离口径得到各候选的 $(f_1,f_2)$，按原始 Tchebycheff 选出首个并列最优项，保存同一候选的路线与两目标。MTMO 沿用逐步计分和独立复算。PMOCO 适配器在作者环境的终局回调中对全部候选计算正确距离，再交给公共选解函数。若已有全部候选可离线重选，只有旧胜者时需重新推理。[PMOCO 原选解顺序](../PMOCO/MOCVRP/POMO/MOCVRPTester.py#L146) · [MTMO 候选及路线](../MVMoE-PMOCO/Tester.py#L155)
+3. **主表 HV 和参考点。** 每个偏好先对 200 道题的两个目标分别取均值，再对 101 个均值点计算一次归一化 HV，除以参考矩形面积。使用现有二维 HV 函数。普通 CVRP20/50/100 分别沿用 `(15,3)`、`(40,3)`、`(60,3)`。个别实例超过参考点的某一维，仍计入该偏好的跨题均值。其他任务及 N=200 没有作者给出的数值，沿用项目约定：按同一任务、规模下所有参加 HV 比较的方法及两种增强的均值点范围，每维取严格大于其最大值的最小整数，公布并共用。逐实例 HV 若另报，单列标明。[作者 HV 聚合](../PMOCO/MOCVRP/POMO/test_mocvrp_n100.py#L105) · [作者每偏好的均值](../PMOCO/MOCVRP/POMO/MOCVRPTester.py#L163) · [现有二维 HV 函数](../MVMoE-PMOCO/Tester.py#L20)
 4. **基线与 Gap。** CVRP100 的主要双目标对照用同规模官方 PMOCO 权重。基准列标作“官方权重，按修正目标同题重评”。重评改变候选的选择与计分，权重来自作者发布的 checkpoint。按 Table 2 的形式，HV Gap 为 `100 × (HV基准 − HV方法) / HV基准`，分母使用本次重评的增强版 PMOCO。论文原表数字保留为文献结果。16 任务的纯总距离端点可与同题运行的原 MVMoE 比较。传统求解器距离 Gap 另列，须按实例对齐；使用发布的 HGS 等参照时在其对应的 MVMoE 固定题上取同一批编号。新生成的 PMOCO 测试题与发布的 HGS 距离之间没有这一对应关系。[MVMoE 参照文件](../Routing-MVMoE/utils.py#L137) · [MVMoE 逐题取参照](../Routing-MVMoE/Tester.py#L81)
 
 ## 4. 最后核实的实现细节
 
 - **基线选解的影响已在真实候选上复现。** 用官方 MOCVRP20 权重，CPU、seed 2023、8 个实例、每题 20 个 POMO 起点、偏好 `(0,1)`、无增强，在同一组已生成候选中比较两种评分。8 题中有 6 题经修正后选到了真实最长距离严格更短的方案。第一题旧胜者的真实最长距离为 1.6350，正确选解得到 1.5986。这项小检查验证选解次序，正式 HV 与 Gap 由完整同题评测产生。[作者的 MOCVRP20 权重配置](../PMOCO/MOCVRP/POMO/test_mocvrp_n20.py#L53)
-- **普通 CVRP 需求只归一化一次。** PMOCO 生成器已经返回 `需求 / 容量`，MVMoE 的 `load_dataset` 会对其原始四字段文件做一次除法。共享 PMOCO 实例时，两边的环境通过 `load_problems(problems=...)` 接收同一份已归一化张量。PMOCO 适配器按作者测试器的方式装入输入，直接继承其 reset、step 及可行性 mask。已在两套环境中核对共享实例的坐标和需求张量相等。[PMOCO 生成器](../PMOCO/MOCVRP/MOCVRProblemDef.py#L13) · [MVMoE 张量接口](../MTMO/envs/CVRPEnv.py#L111) · [MVMoE 原始文件读取](../MTMO/envs/CVRPEnv.py#L295)
-- **整条运行链路移除校准依赖。** 训练入口、模型、断点及评测均直接使用原始目标，训练日志以 `scalar_cost` 记录标量化成本。官方模型权重仍用于独立基线推理。[训练入口](../MTMO/train.py#L21) · [恢复逻辑](../MTMO/Trainer.py#L155) · [启动脚本](../scripts/run_protocol.py#L9)
-- **分开保存两种增强和各基线。** 结果按方法、数据集、任务、规模、增强倍数区分，报告在同一批题和同一参考点下汇总。时间采用同一设备、同一起止点，单独统计求解至选完路线的用时，重放、压缩和写盘另计。[现有结果路径](../MTMO/Tester.py#L94) · [现有报告读取](../scripts/report_mtmo.py#L34)
+- **普通 CVRP 需求只归一化一次。** PMOCO 生成器已经返回 `需求 / 容量`，MVMoE 的 `load_dataset` 会对其原始四字段文件做一次除法。共享 PMOCO 实例时，两边的环境通过 `load_problems(problems=...)` 接收同一份已归一化张量。PMOCO 适配器按作者测试器的方式装入输入，直接继承其 reset、step 及可行性 mask。已在两套环境中核对共享实例的坐标和需求张量相等。[PMOCO 生成器](../PMOCO/MOCVRP/MOCVRProblemDef.py#L13) · [MVMoE 张量接口](../MVMoE-PMOCO/envs/CVRPEnv.py#L111) · [MVMoE 原始文件读取](../MVMoE-PMOCO/envs/CVRPEnv.py#L295)
+- **整条运行链路移除校准依赖。** 训练入口、模型、断点及评测均直接使用原始目标，训练日志以 `scalar_cost` 记录标量化成本。官方模型权重仍用于独立基线推理。[训练入口](../MVMoE-PMOCO/train.py#L21) · [恢复逻辑](../MVMoE-PMOCO/Trainer.py#L155) · [启动脚本](../scripts/run_protocol.py#L9)
+- **分开保存两种增强和各基线。** 结果按方法、数据集、任务、规模、增强倍数区分，报告在同一批题和同一参考点下汇总。时间采用同一设备、同一起止点，单独统计求解至选完路线的用时，重放、压缩和写盘另计。[现有结果路径](../MVMoE-PMOCO/Tester.py#L94) · [现有报告读取](../scripts/report_mtmo.py#L34)
 - **新设置独立从头训练。** 新的 Q 输入、专家生成头、静态偏置、偏好分布和回报均与 `44cdccd` 的训练协议有差异。采用独立运行目录、源码快照与 checkpoint。旧运行已经使用正确的两个距离，可作为原来整套配置的对照。[现有源码快照](../scripts/run_full_mtmo.sh#L18)
 
 ## 5. 实现文件
 
 | 对接点 | 代码位置 |
 | --- | --- |
-| 四项查询输入，偏好生成 Q/K/V 和各专家输出矩阵，每个专家保存自己的偏置 | [解码器](../MTMO/models/MOEModel.py#L246) · [条件线性专家](../MTMO/models/MOELayer.py#L155) |
-| 每个全局 batch 共享一次采样，原始 Tchebycheff、POMO 平均基线及负载均衡损失 | [采样与广播](../MTMO/Trainer.py#L175) · [训练损失](../MTMO/Trainer.py#L47) |
-| 作者生成的归一化实例、官方模型和终局评分适配器 | [共享实例](../MTMO/benchmark.py#L38) · [PMOCO 环境](../MTMO/benchmark.py#L54) · [权重加载](../MTMO/benchmark.py#L85) |
-| 首个并列最优、存储实际路线、两种增强分别归档、在同题上计算 HV 及 Gap | [候选选取](../MTMO/Tester.py#L36) · [求解与保存](../MTMO/Tester.py) · [主表聚合](../scripts/report_mtmo.py#L17) |
+| 四项查询输入，偏好生成 Q/K/V 和各专家输出矩阵，每个专家保存自己的偏置 | [解码器](../MVMoE-PMOCO/models/MOEModel.py#L246) · [条件线性专家](../MVMoE-PMOCO/models/MOELayer.py#L155) |
+| 每个全局 batch 共享一次采样，原始 Tchebycheff、POMO 平均基线及负载均衡损失 | [采样与广播](../MVMoE-PMOCO/Trainer.py#L175) · [训练损失](../MVMoE-PMOCO/Trainer.py#L47) |
+| 作者生成的归一化实例、官方模型和终局评分适配器 | [共享实例](../MVMoE-PMOCO/benchmark.py#L38) · [PMOCO 环境](../MVMoE-PMOCO/benchmark.py#L54) · [权重加载](../MVMoE-PMOCO/benchmark.py#L85) |
+| 首个并列最优、存储实际路线、两种增强分别归档、在同题上计算 HV 及 Gap | [候选选取](../MVMoE-PMOCO/Tester.py#L36) · [求解与保存](../MVMoE-PMOCO/Tester.py) · [主表聚合](../scripts/report_mtmo.py#L17) |
 
 对照原始副本，改动集中在 33 个原始 Python 源文件中的 6 个，即训练和评测各自的入口与执行器，以及 `MOEModel.py`、`MOELayer.py`。十六个原环境、编码器层、Top2 门控、稀疏分发与负载均衡公式沿用原实现。普通 CVRP50/100 的主表使用 PMOCO 共享题集。额外读取 MVMoE 固定 CVRP 文件时只测试总距离端点，用于逐题匹配官方 HGS 解。
 

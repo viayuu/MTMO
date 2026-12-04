@@ -9,7 +9,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'MTMO'))
+source_root = Path(__file__).resolve().parents[1]
+code_dir = source_root / 'MVMoE-PMOCO'
+if not code_dir.is_dir():
+    code_dir = source_root / 'MTMO'
+sys.path.insert(0, str(code_dir))
 from benchmark import CVRP_REFERENCES, endpoint_only, evaluation_cases
 from Tester import file_sha256, hypervolume
 

@@ -21,4 +21,4 @@ srun --jobid=1465 --overlap -N1 -n1 -c4 --gres=gpu:2 --immediate=60 python <入�
 
 训练固定100M实例，使用最终5000epoch checkpoint，不根据未见任务指标选模。N50/200是N100模型的规模泛化评测。正式运行使用冻结的源码快照；再次执行流水线会从已有checkpoint恢复并校验已完成评测的来源/hash。失败会写入status.json并停止，不能把失败或小规模smoke记为完整训练。
 
-进度命令：`python scripts/mtmo_status.py runs/mtmo_n100_seed2023`。
+进度命令为 `python scripts/mtmo_status.py MVMoE-PMOCO/runs/mtmo_n100_seed2023`。

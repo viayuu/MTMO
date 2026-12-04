@@ -1,17 +1,40 @@
-# Original Git object databases and temporary upstream checkouts stay local.
+# Local upstream checkouts and downloaded assets
 /.upstream-git/
 /.upstream-cache/
-**/.git/
-
-# Downloaded datasets, baseline results, and pretrained weights.
+/downloads/logs/
+/downloads/mtpomo_paper/validation_data_n100/
 /Routing-MVMoE/data/
 /Routing-MVMoE/pretrained/
-/MTMO/data/
-/MTMO/pretrained/
-/MTMO/results/
-/MTMO/assets/Poster_ICML24.*
+/MVMoE-PMOCO/data/
+/MVMoE-PMOCO/pretrained/
+/MTPOMO-*/data/
+/MTPOMO-*/pretrained/
+/PMSA/**/POMO/data/
+**/assets/Poster_ICML24.*
+
+# Experiment outputs
+/MVMoE-PMOCO/results/
+/MTPOMO-*/result/
+/MTPOMO-*/results/
 /PMOCO/**/POMO/result/
 /PMOCO-PO/**/POMO/result/
+/PMSA/**/POMO/result/
+runs/
+outputs/
+wandb/
+tensorboard/
+lightning_logs/
+*.log
+*.part
+*.tmp
+
+# Models, binary datasets and serialized results
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.bin
 *.pkl
 *.pickle
 *.npy
@@ -20,36 +43,17 @@
 *.hdf5
 *.parquet
 *.arrow
-*.pt
-*.pth
-*.ckpt
-*.safetensors
-*.onnx
-*.bin
 
-# Papers, extracted LaTeX assets, and large presentation files.
+# Papers and archives
+/papers/*/*_latex_source/
 *.pdf
 *.zip
 *.tar
 *.tar.gz
 *.tgz
 *.7z
-/papers/*/*_latex_source/
-/Routing-MVMoE/assets/Poster_ICML24.*
 
-# Experiment outputs and download logs.
-/downloads/logs/
-/runs/
-**/runs/
-**/outputs/
-**/wandb/
-**/tensorboard/
-**/lightning_logs/
-*.log
-*.part
-*.tmp
-
-# Python caches and local environments.
+# Python, environments and editor files
 __pycache__/
 *.py[cod]
 *$py.class
@@ -60,20 +64,7 @@ venv/
 .env.*
 !.env.example
 !.env.template
-
-# Editor and operating-system files.
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
-
-# Local upstream assets and generated output of the four MTPOMO solvers.
-/MTPOMO-*/data/
-/MTPOMO-*/pretrained/
-/MTPOMO-*/result/
-/MTPOMO-*/results/
-/MTPOMO-*/assets/Poster_ICML24.*
-/MTMO2/data/
-/MTMO2/pretrained/
-/MTMO2/results/
-/MTMO2/assets/Poster_ICML24.*

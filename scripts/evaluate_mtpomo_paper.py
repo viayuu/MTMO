@@ -1,6 +1,5 @@
 """Run the published Bi-CVRP100 inference/indicator protocol on one frozen policy."""
 import argparse
-import fcntl
 import hashlib
 import json
 from pathlib import Path
@@ -25,9 +24,7 @@ REF = np.array([80., 4.])
 
 
 def update_report(root):
-    with (root / '.report.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        subprocess.run([sys.executable, Path(__file__).with_name('report_mtpomo_paper.py'), root], check=True)
+    subprocess.run([sys.executable, Path(__file__).with_name('report_mtpomo_paper.py'), root], check=True)
 
 
 def file_sha(path):

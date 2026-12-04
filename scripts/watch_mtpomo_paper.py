@@ -64,7 +64,7 @@ def main():
     engine = source / 'scripts' / 'evaluate_mtpomo_paper.py'
     author_data = args.author_data.resolve()
     data_root = args.data_root.resolve()
-    train = (args.train_source or root.parent / 'source' / f'MTPOMO-{args.method}').resolve()
+    train = (args.train_source or source / f'MTPOMO-{args.method}').resolve()
     checkpoint_dir = args.checkpoint_dir.resolve() if args.checkpoint_dir else None
     if args.method == 'EMNH':
         checkpoint_dir = checkpoint_dir or root / 'meta'

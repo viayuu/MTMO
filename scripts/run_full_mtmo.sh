@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-RUN="$(realpath -m "${1:-$ROOT/runs/mtmo_pmoco_n100_seed2023}")"
+RUN="$(realpath -m "${1:-$ROOT/MVMoE-PMOCO/runs/mtmo_pmoco_n100_seed2023}")"
 # An explicitly selected historical run resumes with its original, frozen protocol.
 if [[ -f "$RUN/source/MTMO/calibrate.py" && ! -f "$RUN/source/MTMO/benchmark.py" ]]; then
     exec bash "$ROOT/scripts/run_legacy_mtmo.sh" "$RUN"
@@ -16,7 +16,9 @@ GPUS="${MTMO_GPUS:-$(python -c 'import torch; print(min(2, torch.cuda.device_cou
 [[ "$GPUS" =~ ^[12]$ ]] || { echo 'This run requires one or two visible GPUs' >&2; exit 1; }
 if [[ ! -d "$RUN/source" ]]; then
     temp="$(mktemp -d "$RUN/.source-XXXXXX")"
-    (cd "$ROOT" && cp --parents MTMO/*.py MTMO/{envs,models}/*.py Routing-MVMoE/models/*.py \
+    mkdir "$temp/MTMO"
+    (cd "$ROOT/MVMoE-PMOCO" && cp --parents ./*.py {envs,models}/*.py "$temp/MTMO")
+    (cd "$ROOT" && cp --parents Routing-MVMoE/models/*.py \
         PMOCO/MOCVRP/MOCVRProblemDef.py PMOCO/MOCVRP/POMO/{MOCVRPEnv,MOCVRPModel}.py \
         scripts/{run_full_mtmo.sh,run_protocol.py,report_mtmo.py} configs/full_n100.json "$temp")
     mv "$temp" "$RUN/source"
