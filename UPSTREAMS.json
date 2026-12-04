@@ -16,6 +16,12 @@
       "url": "https://github.com/RongshengJia/PMSA.git",
       "commit": "c4dc1607315b1449ccd607e45da774d2ff961f9f",
       "snapshot_date": "2026-12-03"
+    },
+    {
+      "directory": "WE-CA",
+      "url": "https://github.com/Bill-CJB/WE.git",
+      "commit": "849f849da0abf950dd026446aa69b4b7a06d09af",
+      "snapshot_date": "2026-12-04"
     }
   ]
 }
