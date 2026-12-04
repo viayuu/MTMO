@@ -1,0 +1,56 @@
+{
+  "paper": {
+    "title": "Rethinking Neural Multi-Objective Combinatorial Optimization via Neat Weight Embedding",
+    "url": "https://proceedings.iclr.cc/paper_files/paper/2025/file/78efbc5386c5a7c241e7fcc482d3c3dc-Paper-Conference.pdf",
+    "venue": "ICLR 2025",
+    "upstream_commit": "849f849da0abf950dd026446aa69b4b7a06d09af",
+    "timing_hardware": "NVIDIA RTX 3090, Intel Xeon 4216",
+    "scope": "WE-CA and WE-CA-U measurements evaluated on Bi-CVRP50"
+  },
+  "protocol": {
+    "instances": 200, "objective_dimension": 2, "preferences": 101, "pomo_starts": 50,
+    "reference": [45, 4], "ideal": [0, 0], "normalizer": 180,
+    "gap_reference_hv": 0.4104,
+    "gap_definition": "100 * (published fixed-size WE-CA-Aug HV - observed HV) / published fixed-size WE-CA-Aug HV",
+    "data_sha256": "9b9e290e8500838e537542ee0eabc28a106ef68a7ed295cef77c832c39cd3934",
+    "fixed_checkpoint_sha256": "dd8402822bcdb86b74e117670c63240530d8a0e19481201d3cbd25f13a838caf",
+    "unified_checkpoint_sha256": "651a435cb8fa5066fc050ee4db7276eee655480fa2bb77bb024393bc2d9ae1be"
+  },
+  "cases": [
+    {
+      "id": "fixed-1x", "family": "MOCVRP", "size": 50, "train_size": 50, "data": "random",
+      "augmentation": 1, "preferences": 101, "tables": [1, 2, 7],
+      "hv": 0.4090, "gap": 0.34, "seconds": 12
+    },
+    {
+      "id": "fixed-8x", "family": "MOCVRP", "size": 50, "train_size": 50, "data": "random",
+      "augmentation": 8, "preferences": 101, "tables": [1, 2],
+      "hv": 0.4104, "gap": 0.00, "seconds": 37
+    },
+    {
+      "id": "unified-1x", "family": "MOCVRP", "size": 50, "train_size": "mix", "data": "random",
+      "augmentation": 1, "preferences": 101, "tables": [2],
+      "hv": 0.4089, "gap": 0.37, "seconds": 12
+    },
+    {
+      "id": "unified-8x", "family": "MOCVRP", "size": 50, "train_size": "mix", "data": "random",
+      "augmentation": 8, "preferences": 101, "tables": [2],
+      "hv": 0.4103, "gap": 0.02, "seconds": 40
+    }
+  ],
+  "table_scope": {
+    "1": "Bi-CVRP50 columns of the WE-CA and WE-CA-Aug rows.",
+    "2": "Bi-CVRP50 columns of WE-CA-50, WE-CA-50-Aug, WE-CA-U, WE-CA-U-Aug. The Avg. Gap column combines three test sizes.",
+    "3": "Bi-TSP150/200 out-of-distribution results.",
+    "4": "Bi-TSP100 scalarized objective values.",
+    "5": "Bi-TSP size embedding ablation.",
+    "6": "Method-level parameter counts and qualitative descriptions. No Bi-CVRP50 performance column.",
+    "7": "Sequential and preference-parallel inference time on Bi-CVRP50. Appendix D describes weight batching; the public Bi-CVRP50 tester evaluates weights sequentially and does not specify a parallel batch width.",
+    "8": "Bi-CVRP50 HV reference (45,4) and ideal (0,0); denominator 180.",
+    "9": "KroAB100/150/200 benchmark instances.",
+    "10": "Tri-TSP inference with different numbers of weight vectors."
+  },
+  "parallel_timing": {
+    "table": 7, "model_case": "fixed-1x", "serial_seconds": 12, "parallel_seconds": 6
+  }
+}

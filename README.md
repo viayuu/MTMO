@@ -13,6 +13,7 @@
 | [MTPOMO-NHDE](MTPOMO-NHDE/README.md) | MT-POMO 与 NHDE 非支配档案和多样性反馈 | `MTPOMO-NHDE/runs/` |
 | [MTPOMO-POCCO](MTPOMO-POCCO/README.md) | MT-POMO 与 POCCO-C 条件计算、轨迹配对训练 | `MTPOMO-POCCO/runs/` |
 | [PMOCO-PO](PMOCO-PO/MOCVRP/README.md) | 在 PMOCO 上加入任务 adapter、分层偏好采样和成对偏好优化 | `PMOCO-PO/runs/` |
+| [WE-CA-Experiments](WE-CA-Experiments/README.md) | 固定 Bi-CVRP50 的边界采样、任务标识、PO 及 WE-CA 论文复现 | `WE-CA-Experiments/runs/` |
 | [PMSA-MOCVRP](PMSA-MOCVRP/MOCVRP/README.md) | 复用 PMSA 结构注意力，求解 CVRP 的单、双、三目标组合 | `PMSA-MOCVRP/runs/` |
 
 PMOCO 原论文复现的报告在 `PMOCO/runs/pmoco_table2_mocvrp100/REPORT.md` 和 `PMOCO/runs/pmoco_public_reproduction_20261119/REPORT.md`。CVRP20 的端点偏好消融设计见[实验说明](docs/PMOCO_ENDPOINTS_CVRP20.md)。
@@ -30,7 +31,7 @@ conda activate easynco
 bash downloads/download_repositories.sh
 ```
 
-原始上游目录是 [Routing-MVMoE](Routing-MVMoE/)、[PMOCO](PMOCO/) 和 [PMSA](PMSA/)。固定提交、下载地址、文件校验和论文引用见 [UPSTREAMS.json](UPSTREAMS.json)、[下载记录](DOWNLOADS.md)、[文件清单](downloads/file_manifest.csv)和[参考文献](papers/references.bib)。
+原始上游目录包括 [Routing-MVMoE](Routing-MVMoE/)、[PMOCO](PMOCO/)、[PMSA](PMSA/) 和 [WE-CA](WE-CA/)。固定提交、下载地址、文件校验和论文引用见 [UPSTREAMS.json](UPSTREAMS.json)、[下载记录](DOWNLOADS.md)、[文件清单](downloads/file_manifest.csv)和[参考文献](papers/references.bib)。
 
 数据集、权重、运行结果和论文下载件保存在本地，由 [.gitignore](.gitignore) 排除。作者的原始 Git 历史保存在本地的 `.upstream-git/`。
 

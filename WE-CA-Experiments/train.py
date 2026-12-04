@@ -1,0 +1,182 @@
+"""Train one fixed-size WE-CA variant on Bi-CVRP50."""
+import argparse
+import logging
+import os
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+
+from sampler import PreferenceSampler
+from variants import make_model  # also registers the official CVRP50 module paths
+from MOCVRPEnv import CVRPEnv
+from MOCVRProblemDef import get_random_problems
+from MOCVRPTrainer import CVRPTrainer
+from utils.utils import LogData, create_logger
+
+# Read the author's actual fixed-size defaults. Its script changes cwd on import.
+cwd = os.getcwd()
+import train_mocvrp_n50 as official
+os.chdir(cwd)
+
+
+def rollout(model, env, pref):
+    state, _, _ = env.reset()
+    model.pre_forward(state, pref)
+    state, _, done = env.pre_step()
+    probs = []
+    while not done:
+        selected, prob = model(state)
+        state, reward, done = env.step(selected)
+        if model.training:
+            probs.append(prob)
+    log_prob = torch.stack(probs, dim=-1).log().sum(dim=-1) if probs else None
+    return -reward, log_prob
+
+
+def preference_loss(cost, log_prob):
+    # The previous PMOCO-PO objective: every strict pair, with the full P x P denominator.
+    wins = cost[:, :, None] < cost[:, None, :]
+    delta = log_prob[:, :, None] - log_prob[:, None, :]
+    return -(wins * F.logsigmoid(0.03 * delta)).mean()
+
+
+class Trainer(CVRPTrainer):
+    def __init__(self, args):
+        self.variant = args.variant
+        self.device = args.device
+        self.output = args.output
+        self.logger = logging.getLogger('trainer')
+        self.result_log = LogData()
+        self.trainer_params = dict(official.trainer_params, epochs=args.epochs,
+                                   train_batch_size=args.batch_size, train_episodes=args.episodes)
+        # The official environment and POMO start-node factories use the default device.
+        if self.device.type == 'cuda':
+            torch.cuda.set_device(self.device)
+            torch.set_default_tensor_type(torch.cuda.FloatTensor)
+        else:
+            torch.set_default_tensor_type(torch.FloatTensor)
+        if args.seed is not None:
+            torch.manual_seed(args.seed)
+        self.model = make_model(self.variant, **official.model_params)
+        self.env = CVRPEnv(**official.env_params)
+        self.graph_rng = torch.Generator(device='cpu')
+        self.graph_rng.manual_seed((torch.initial_seed() + 1) % (2**64))
+        self.optimizer = torch.optim.Adam(self.model.parameters(), **official.optimizer_params['optimizer'])
+        self.scheduler = torch.optim.lr_scheduler.MultiStepLR(self.optimizer, **official.optimizer_params['scheduler'])
+        self.sampler = PreferenceSampler(self.variant, seed=args.seed)
+        self.start_epoch = 1
+        if self.variant == 'po':
+            # A separate set of eight graphs locates preference switches; training/official test data stay disjoint.
+            self.dev_env = CVRPEnv(**official.env_params)
+            devices = [self.device.index] if self.device.type == 'cuda' else []
+            with torch.random.fork_rng(devices=devices):
+                torch.random.default_generator.manual_seed(7283)
+                if devices:
+                    torch.cuda.manual_seed(7283)
+                self.dev_env.load_problems(8)
+        if args.resume:
+            self.restore(args.resume)
+        elif self.variant == 'po':
+            self.refresh_sampler()
+
+    def _train_one_batch(self, batch_size):
+        self.model.train()
+        # One online WE-CA batch, with a separate RNG so all variants see the same graphs.
+        with torch.random.fork_rng(devices=[]), torch.device('cpu'):
+            torch.set_rng_state(self.graph_rng.get_state())
+            problems = get_random_problems(batch_size, self.env.problem_size)
+            self.graph_rng.set_state(torch.get_rng_state())
+        self.env.load_problems(batch_size, problems=tuple(x.to(self.device) for x in problems))
+        t, = self.sampler.sample(1)
+        pref = torch.tensor([t, 1 - t], dtype=torch.float32, device=self.device)
+        costs, log_prob = rollout(self.model, self.env, pref)
+        weighted = (costs * pref).sum(dim=-1)
+        if self.variant == 'po':
+            loss = preference_loss(weighted, log_prob)
+        else:
+            reward = -weighted
+            loss = -((reward - reward.mean(dim=1, keepdim=True)) * log_prob).mean()
+        self.optimizer.zero_grad()
+        loss.backward()
+        self.optimizer.step()
+        best = costs[torch.arange(batch_size), weighted.argmin(dim=1)].mean(dim=0)
+        return best[0].item(), best[1].item(), loss.item()
+
+    @torch.no_grad()
+    def refresh_sampler(self):
+        self.model.eval()
+        candidates = []
+        for t in (0., .25, .5, .75, 1.):
+            pref = torch.tensor([t, 1 - t], dtype=torch.float32, device=self.device)
+            costs, _ = rollout(self.model, self.dev_env, pref)
+            candidates.append(costs)
+        self.sampler.update(torch.cat(candidates, dim=1).cpu().numpy())
+        if not self.sampler.regions:
+            self.logger.info('No observed switch; the adaptive slot uses the full preference interval.')
+
+    def save(self, epoch):
+        path = self.output / f'checkpoint_mocvrp-{epoch}.pt'
+        keys, values = self.result_log.get_raw_data()
+        state = dict(epoch=epoch, variant=self.variant, model_params=official.model_params,
+                     model_state_dict=self.model.state_dict(), optimizer_state_dict=self.optimizer.state_dict(),
+                     scheduler_state_dict=self.scheduler.state_dict(), result_log=(list(keys), values),
+                     preference_sampler=self.sampler.state_dict(), graph_rng=self.graph_rng.get_state(),
+                     cpu_rng=torch.get_rng_state(),
+                     cuda_rng=torch.cuda.get_rng_state(self.device) if self.device.type == 'cuda' else None)
+        torch.save(state, path.with_suffix('.pt.tmp'))
+        path.with_suffix('.pt.tmp').replace(path)
+
+    def restore(self, path):
+        state = torch.load(path, map_location='cpu', weights_only=True)
+        if state['variant'] != self.variant:
+            raise ValueError(f"Checkpoint belongs to {state['variant']}, requested {self.variant}")
+        self.model.load_state_dict(state['model_state_dict'])
+        self.optimizer.load_state_dict(state['optimizer_state_dict'])
+        self.scheduler.load_state_dict(state['scheduler_state_dict'])
+        keys, values = state['result_log']
+        self.result_log.set_raw_data((set(keys), values))
+        self.sampler.load_state_dict(state['preference_sampler'])
+        self.graph_rng.set_state(state['graph_rng'])
+        torch.set_rng_state(state['cpu_rng'])
+        if self.device.type == 'cuda' and state['cuda_rng'] is not None:
+            torch.cuda.set_rng_state(state['cuda_rng'], self.device)
+        self.start_epoch = state['epoch'] + 1
+
+    def run(self):
+        epochs = self.trainer_params['epochs']
+        for epoch in range(self.start_epoch, epochs + 1):
+            self.scheduler.step()  # Same epoch order as the WE-CA trainer.
+            scores = self._train_one_epoch(epoch)
+            for name, value in zip(('train_score_obj1', 'train_score_obj2', 'train_loss'), scores):
+                self.result_log.append(name, epoch, value)
+            if self.variant == 'po':
+                self.refresh_sampler()
+            if epoch in (self.start_epoch, epochs) or epoch % self.trainer_params['logging']['model_save_interval'] == 0:
+                self.save(epoch)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('variant', choices=('boundary', 'task', 'po'))
+    parser.add_argument('--output', type=Path, help='Run directory (default: runs/<variant> next to this script)')
+    parser.add_argument('--device', type=torch.device, default=torch.device('cuda:0'))
+    parser.add_argument('--seed', type=int)
+    parser.add_argument('--epochs', type=int, default=official.trainer_params['epochs'])
+    parser.add_argument('--episodes', type=int, default=official.trainer_params['train_episodes'])
+    parser.add_argument('--batch-size', type=int, default=official.trainer_params['train_batch_size'])
+    parser.add_argument('--resume', type=Path)
+    args = parser.parse_args()
+    if min(args.epochs, args.episodes, args.batch_size) < 1:
+        parser.error('Epochs, episodes and batch size must be positive')
+    if args.device.type == 'cuda' and args.device.index is None:
+        args.device = torch.device('cuda:0')
+    args.output = (args.output or Path(__file__).resolve().parent / 'runs' / args.variant).resolve()
+    create_logger(log_file={'filepath': str(args.output), 'filename': 'run_log'})
+    logging.info('WE-CA Bi-CVRP50 variant=%s epochs=%s episodes=%s B=%s K=1 POMO=50 seed=%s device=%s',
+                 args.variant, args.epochs, args.episodes, args.batch_size, args.seed, args.device)
+    Trainer(args).run()
+
+
+if __name__ == '__main__':
+    main()
