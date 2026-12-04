@@ -135,6 +135,7 @@ class Trainer(CVRPTrainer):
             # Store NumPy's MT19937 keys as plain integers for weights_only loading.
             algorithm, keys, *position = np.random.get_state()
             state['numpy_rng'] = (algorithm, keys.tolist(), *position)
+            state['task_endpoint_width'] = self.model.encoder.task_endpoint_width
         else:
             state.update(preference_sampler=self.sampler.state_dict(), graph_rng=self.graph_rng.get_state())
         torch.save(state, path.with_suffix('.pt.tmp'))
@@ -145,6 +146,12 @@ class Trainer(CVRPTrainer):
         if state['variant'] != self.variant:
             raise ValueError(f"Checkpoint belongs to {state['variant']}, requested {self.variant}")
         self.model.load_state_dict(state['model_state_dict'])
+        if self.variant == 'task':
+            if 'task_endpoint_width' in state:
+                self.model.encoder.task_endpoint_width = state['task_endpoint_width']
+            else:
+                self.logger.info('Continuing an exact-endpoint task checkpoint with endpoint width %g.',
+                                 self.model.encoder.task_endpoint_width)
         self.optimizer.load_state_dict(state['optimizer_state_dict'])
         self.scheduler.load_state_dict(state['scheduler_state_dict'])
         keys, values = state['result_log']

@@ -52,6 +52,9 @@ def evaluate(checkpoint, variant='official', device='cuda:0', batch_size=200, au
     with patch.object(MOCVRPTester, 'Model', factory):
         tester = MOCVRPTester.CVRPTester(official.env_params, official.model_params, config,
                                           checkpoint_dict=saved)
+    if variant == 'task':
+        # Older checkpoints were trained with task IDs only at the exact endpoints.
+        tester.model.encoder.task_endpoint_width = saved.get('task_endpoint_width', 0.)
 
     directions = []
     for i in range(101):

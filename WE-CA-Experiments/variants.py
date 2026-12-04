@@ -28,6 +28,7 @@ class ObjectiveEncoder(nn.Module):
         self.variant = variant
         dim = self.embedding_node.out_features
         if variant == 'task':
+            self.task_endpoint_width = 0.05
             self.task_embedding = nn.Parameter(torch.zeros(3, dim))
         elif variant == 'po':
             self.distance_adapter = adapter(dim)
@@ -40,8 +41,9 @@ class ObjectiveEncoder(nn.Module):
         depot = self.embedding_depot(depot_xy)
         wd, wm = pref.unbind()
         if self.variant == 'task':
-            # Exact endpoints select D and M. Every interior preference selects DM.
-            task = torch.where(wm == 0, 0, torch.where(wd == 0, 1, 2))
+            # Bin only the task ID. WE-CA still receives the sampled preference.
+            width = self.task_endpoint_width
+            task = torch.where(wm <= width, 0, torch.where(wd <= width, 1, 2))
             depot = depot + self.task_embedding[task]
         nodes = torch.cat((depot, self.embedding_node(node_xy_demand)), dim=1)
         if self.variant == 'po':
