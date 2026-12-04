@@ -4,6 +4,7 @@ import logging
 import os
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -60,11 +61,15 @@ class Trainer(CVRPTrainer):
             torch.manual_seed(args.seed)
         self.model = make_model(self.variant, **official.model_params)
         self.env = CVRPEnv(**official.env_params)
-        self.graph_rng = torch.Generator(device='cpu')
-        self.graph_rng.manual_seed((torch.initial_seed() + 1) % (2**64))
+        if self.variant == 'task':
+            if args.seed is not None:
+                np.random.seed(args.seed % (2**32))
+        else:
+            self.graph_rng = torch.Generator(device='cpu')
+            self.graph_rng.manual_seed((torch.initial_seed() + 1) % (2**64))
+            self.sampler = PreferenceSampler(self.variant, seed=args.seed)
         self.optimizer = torch.optim.Adam(self.model.parameters(), **official.optimizer_params['optimizer'])
         self.scheduler = torch.optim.lr_scheduler.MultiStepLR(self.optimizer, **official.optimizer_params['scheduler'])
-        self.sampler = PreferenceSampler(self.variant, seed=args.seed)
         self.start_epoch = 1
         if self.variant == 'po':
             # A separate set of eight graphs locates preference switches; training/official test data stay disjoint.
@@ -81,8 +86,11 @@ class Trainer(CVRPTrainer):
             self.refresh_sampler()
 
     def _train_one_batch(self, batch_size):
+        if self.variant == 'task':
+            # Use the author's graph generation, Dirichlet draw, rollout and POMO update verbatim.
+            return super()._train_one_batch(batch_size)
         self.model.train()
-        # One online WE-CA batch, with a separate RNG so all variants see the same graphs.
+        # The two custom samplers share a reproducible stream of online WE-CA graphs.
         with torch.random.fork_rng(devices=[]), torch.device('cpu'):
             torch.set_rng_state(self.graph_rng.get_state())
             problems = get_random_problems(batch_size, self.env.problem_size)
@@ -121,9 +129,14 @@ class Trainer(CVRPTrainer):
         state = dict(epoch=epoch, variant=self.variant, model_params=official.model_params,
                      model_state_dict=self.model.state_dict(), optimizer_state_dict=self.optimizer.state_dict(),
                      scheduler_state_dict=self.scheduler.state_dict(), result_log=(list(keys), values),
-                     preference_sampler=self.sampler.state_dict(), graph_rng=self.graph_rng.get_state(),
                      cpu_rng=torch.get_rng_state(),
                      cuda_rng=torch.cuda.get_rng_state(self.device) if self.device.type == 'cuda' else None)
+        if self.variant == 'task':
+            # Store NumPy's MT19937 keys as plain integers for weights_only loading.
+            algorithm, keys, *position = np.random.get_state()
+            state['numpy_rng'] = (algorithm, keys.tolist(), *position)
+        else:
+            state.update(preference_sampler=self.sampler.state_dict(), graph_rng=self.graph_rng.get_state())
         torch.save(state, path.with_suffix('.pt.tmp'))
         path.with_suffix('.pt.tmp').replace(path)
 
@@ -136,8 +149,14 @@ class Trainer(CVRPTrainer):
         self.scheduler.load_state_dict(state['scheduler_state_dict'])
         keys, values = state['result_log']
         self.result_log.set_raw_data((set(keys), values))
-        self.sampler.load_state_dict(state['preference_sampler'])
-        self.graph_rng.set_state(state['graph_rng'])
+        if self.variant != 'task':
+            self.sampler.load_state_dict(state['preference_sampler'])
+            self.graph_rng.set_state(state['graph_rng'])
+        elif 'numpy_rng' in state:
+            np.random.set_state(state['numpy_rng'])
+        else:
+            self.logger.warning('Epochs through %d in this task checkpoint used boundary sampling. '
+                                'Resuming with official Dirichlet sampling.', state['epoch'])
         torch.set_rng_state(state['cpu_rng'])
         if self.device.type == 'cuda' and state['cuda_rng'] is not None:
             torch.cuda.set_rng_state(state['cuda_rng'], self.device)

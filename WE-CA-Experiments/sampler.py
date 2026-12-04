@@ -13,7 +13,7 @@ class PreferenceSampler(PMOCOSampler):
         self.variant = variant
 
     def sample(self, k):
-        if self.variant in ('boundary', 'task'):
+        if self.variant == 'boundary':
             # Continuous U-shaped density. Give the two endpoint evaluation cells
             # their exact labels; keep every other draw continuous.
             weights = self.rng.beta(.5, .5, size=k)
