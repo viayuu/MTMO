@@ -5,7 +5,7 @@ import torch.nn.functional as F
 from variants import action_probs
 
 
-def replay_endpoint_loss(model, env, actions, costs, objective, beta):
+def replay_endpoint_loss(model, env, actions, costs, objective, beta, stats=None):
     """Teacher-force the sampled routes at endpoint 0 (D) or 1 (M)."""
     pref = costs.new_zeros(2)
     pref[objective] = 1
@@ -25,5 +25,11 @@ def replay_endpoint_loss(model, env, actions, costs, objective, beta):
     wins = (diff[..., objective] < -1e-5) & (diff[..., 1 - objective] > 1e-5)
     delta = log_prob[:, :, None] - log_prob[:, None, :]
     pair_loss = -F.logsigmoid(beta * delta)
-    per_graph = (wins * pair_loss).sum((1, 2)) / wins.sum((1, 2)).clamp_min(1)
-    return per_graph.mean()
+    counts = wins.sum((1, 2))
+    loss = ((wins * pair_loss).sum((1, 2)) / counts.clamp_min(1)).mean()
+    if stats is not None:
+        stats[('aux_D_loss', 'aux_M_loss')[objective]] = loss.detach()
+        if objective == 0:  # The same unordered pairs are replayed at both endpoints.
+            stats['replay_conflict_pairs'] = counts.sum()
+            stats['replay_conflict_graphs'] = counts.count_nonzero()
+    return loss

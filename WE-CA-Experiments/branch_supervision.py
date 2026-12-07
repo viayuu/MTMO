@@ -37,9 +37,14 @@ def _action_pair(mask, sampled):
     return torch.stack((sampled, other), dim=1)
 
 
-def branch_loss(model, env, actions, beta, fork_steps):
+def branch_loss(model, env, actions, beta, fork_steps, stats=None):
     selected = _choose_prefix(actions, fork_steps)
     if selected is None:
+        if stats is not None:
+            zero = env.depot_node_xy.new_zeros(())
+            for key in ('aux_D_loss', 'aux_M_loss', 'branch_pairs', 'branch_D_strict', 'branch_M_strict',
+                        'branch_both_strict', 'branch_flips', 'branch_depot_customer', 'branch_customer_customer'):
+                stats[key] = zero
         return next(model.parameters()).flatten()[0] * 0
     prefix, sampled = selected
     forks = type(env)(**dict(env.env_params, pomo_size=2))
@@ -67,4 +72,17 @@ def branch_loss(model, env, actions, beta, fork_steps):
         diff = logp[:, 0] - logp[:, 1]
         pair_loss = -F.logsigmoid(beta * margin.sign() * diff)
         losses.append((pair_loss * strict).sum() / strict.sum().clamp_min(1))
+        if stats is not None:
+            stats[('aux_D_loss', 'aux_M_loss')[objective]] = losses[-1].detach()
+            stats[('branch_D_strict', 'branch_M_strict')[objective]] = strict.sum()
+            if objective == 0:
+                distance_margin, distance_strict = margin, strict
+            else:
+                both = strict & distance_strict
+                stats['branch_both_strict'] = both.sum()
+                stats['branch_flips'] = (both & (distance_margin.sign() != margin.sign())).sum()
+                depot = (pair == 0).any(dim=1)
+                stats['branch_depot_customer'] = depot.sum()
+                stats['branch_customer_customer'] = (~depot).sum()
+                stats['branch_pairs'] = depot.new_tensor(len(pair), dtype=torch.long)
     return torch.stack(losses).mean()

@@ -13,6 +13,7 @@ from sampler import PreferenceSampler
 from variants import DECODERS, make_env, make_model  # also registers the official CVRP50 module paths
 from endpoint_replay import replay_endpoint_loss
 from branch_supervision import branch_loss
+from training_diagnostics import TrainingDiagnostics, grad_norm
 from MOCVRProblemDef import get_random_problems
 from MOCVRPTrainer import CVRPTrainer
 from utils.utils import LogData, create_logger
@@ -82,6 +83,10 @@ class Trainer(CVRPTrainer):
         self.optimizer = torch.optim.Adam(self.model.parameters(), **official.optimizer_params['optimizer'])
         self.scheduler = torch.optim.lr_scheduler.MultiStepLR(self.optimizer, **official.optimizer_params['scheduler'])
         self.start_epoch = 1
+        interval = getattr(args, 'diagnostic_interval', 50)
+        self.diagnostics = (TrainingDiagnostics(self.output / 'diagnostics.jsonl', interval, self.device,
+                                               checkpoint['epoch'] if checkpoint else 0)
+                            if self.variant == 'po' and interval else None)
         if self.variant == 'po':
             # A separate set of eight graphs locates preference switches; training/official test data stay disjoint.
             self.dev_env = make_env(decoder, **official.env_params)
@@ -100,6 +105,9 @@ class Trainer(CVRPTrainer):
         if self.variant == 'task':
             # Use the author's graph generation, Dirichlet draw, rollout and POMO update verbatim.
             return super()._train_one_batch(batch_size)
+        diag = self.diagnostics
+        stats = {} if diag is not None else None
+        sample_grads = diag is not None and diag.start_batch()
         self.model.train()
         # The two custom samplers share a reproducible stream of online WE-CA graphs.
         with torch.random.fork_rng(devices=[]), torch.device('cpu'):
@@ -121,6 +129,12 @@ class Trainer(CVRPTrainer):
         self.optimizer.zero_grad()
         loss.backward()
         total_loss = loss.detach()
+        if diag is not None:
+            stats['main_loss'] = loss.detach()
+        if sample_grads:
+            stats['main_grad_norm'] = grad_norm(p.grad for p in self.model.parameters())
+            if supervision != 'none':
+                main_grads = [p.grad.clone() if p.grad is not None else None for p in self.model.parameters()]
         if supervision != 'none':
             # Accumulate the auxiliary gradients after freeing the main rollout graph.
             actions = self.env.selected_node_list
@@ -128,16 +142,23 @@ class Trainer(CVRPTrainer):
             weight = self.po_options['aux_weight']
             if supervision == 'replay':
                 for objective in (0, 1):
-                    aux = replay_endpoint_loss(self.model, self.env, actions, costs, objective, beta)
+                    aux = replay_endpoint_loss(self.model, self.env, actions, costs, objective, beta, stats)
                     aux = aux * (weight / 2)
                     aux.backward()
                     total_loss = total_loss + aux.detach()
             else:
-                aux = weight * branch_loss(self.model, self.env, actions, beta, fork_steps)
+                aux = weight * branch_loss(self.model, self.env, actions, beta, fork_steps, stats)
                 aux.backward()
                 total_loss = total_loss + aux.detach()
+        if sample_grads:
+            stats['weighted_aux_grad_norm'] = (grad_norm(p.grad if main is None else p.grad - main
+                                                        for p, main in zip(self.model.parameters(), main_grads)
+                                                        if p.grad is not None)
+                                               if supervision != 'none' else total_loss.new_zeros(()))
         self.optimizer.step()
         best = costs[torch.arange(batch_size), weighted.argmin(dim=1)].mean(dim=0)
+        if diag is not None:
+            diag.record(batch_size, stats)
         return best[0].item(), best[1].item(), total_loss.item()
 
     @torch.no_grad()
@@ -202,13 +223,17 @@ class Trainer(CVRPTrainer):
     def run(self):
         epochs = self.trainer_params['epochs']
         for epoch in range(self.start_epoch, epochs + 1):
+            if self.diagnostics is not None:
+                self.diagnostics.epoch, self.diagnostics.batch = epoch, 0
             self.scheduler.step()  # Same epoch order as the WE-CA trainer.
             scores = self._train_one_epoch(epoch)
+            if self.diagnostics is not None:
+                self.diagnostics.flush()
             for name, value in zip(('train_score_obj1', 'train_score_obj2', 'train_loss'), scores):
                 self.result_log.append(name, epoch, value)
             if self.variant == 'po':
                 self.refresh_sampler()
-            if epoch in (self.start_epoch, epochs) or epoch % self.trainer_params['logging']['model_save_interval'] == 0:
+            if epoch in (1, epochs) or epoch % self.trainer_params['logging']['model_save_interval'] == 0:
                 self.save(epoch)
 
 
@@ -227,9 +252,13 @@ def main():
     parser.add_argument('--episodes', type=int, default=official.trainer_params['train_episodes'])
     parser.add_argument('--batch-size', type=int, default=official.trainer_params['train_batch_size'])
     parser.add_argument('--resume', type=Path)
+    parser.add_argument('--diagnostic-interval', type=int, default=50,
+                        help='PO training batches per diagnostics.jsonl window (0 disables diagnostics)')
     args = parser.parse_args()
     if min(args.epochs, args.episodes, args.batch_size) < 1:
         parser.error('Epochs, episodes and batch size must be positive')
+    if args.diagnostic_interval < 0:
+        parser.error('--diagnostic-interval must be nonnegative')
     if args.device.type == 'cuda' and args.device.index is None:
         args.device = torch.device('cuda:0')
     checkpoint = torch.load(args.resume, map_location='cpu', weights_only=True) if args.resume else None
