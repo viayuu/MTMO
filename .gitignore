@@ -19,6 +19,7 @@
 /PMOCO/**/POMO/result/
 /PMOCO-PO/**/POMO/result/
 /PMSA/**/POMO/result/
+/WE-CA/**/POMO*/result/
 runs/
 outputs/
 wandb/
