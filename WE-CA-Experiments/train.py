@@ -1,6 +1,7 @@
 """Train one fixed-size WE-CA variant on Bi-CVRP50."""
 import argparse
 import logging
+import math
 import os
 from pathlib import Path
 
@@ -9,8 +10,9 @@ import torch
 import torch.nn.functional as F
 
 from sampler import PreferenceSampler
-from variants import make_model  # also registers the official CVRP50 module paths
-from MOCVRPEnv import CVRPEnv
+from variants import DECODERS, make_env, make_model  # also registers the official CVRP50 module paths
+from endpoint_replay import replay_endpoint_loss
+from branch_supervision import branch_loss
 from MOCVRProblemDef import get_random_problems
 from MOCVRPTrainer import CVRPTrainer
 from utils.utils import LogData, create_logger
@@ -20,13 +22,17 @@ cwd = os.getcwd()
 import train_mocvrp_n50 as official
 os.chdir(cwd)
 
+PO_DEFAULTS = dict(decoder='original', supervision='none', aux_weight=1., aux_beta=.03)
 
-def rollout(model, env, pref):
+
+def rollout(model, env, pref, fork_steps=None):
     state, _, _ = env.reset()
     model.pre_forward(state, pref)
     state, _, done = env.pre_step()
     probs = []
     while not done:
+        if fork_steps is not None and state.selected_count >= 2:
+            fork_steps.append(state.ninf_mask.isfinite().sum(-1) > 1)
         selected, prob = model(state)
         state, reward, done = env.step(selected)
         if model.training:
@@ -43,10 +49,15 @@ def preference_loss(cost, log_prob):
 
 
 class Trainer(CVRPTrainer):
-    def __init__(self, args):
+    def __init__(self, args, checkpoint=None):
         self.variant = args.variant
         self.device = args.device
         self.output = args.output
+        if args.resume and checkpoint is None:
+            checkpoint = torch.load(args.resume, map_location='cpu', weights_only=True)
+        previous = checkpoint.get('po_options', PO_DEFAULTS) if checkpoint else PO_DEFAULTS
+        self.po_options = getattr(args, 'po_options', previous)
+        decoder = self.po_options['decoder']
         self.logger = logging.getLogger('trainer')
         self.result_log = LogData()
         self.trainer_params = dict(official.trainer_params, epochs=args.epochs,
@@ -59,8 +70,8 @@ class Trainer(CVRPTrainer):
             torch.set_default_tensor_type(torch.FloatTensor)
         if args.seed is not None:
             torch.manual_seed(args.seed)
-        self.model = make_model(self.variant, **official.model_params)
-        self.env = CVRPEnv(**official.env_params)
+        self.model = make_model(self.variant, decoder=decoder, **official.model_params)
+        self.env = make_env(decoder, **official.env_params)
         if self.variant == 'task':
             if args.seed is not None:
                 np.random.seed(args.seed % (2**32))
@@ -73,15 +84,15 @@ class Trainer(CVRPTrainer):
         self.start_epoch = 1
         if self.variant == 'po':
             # A separate set of eight graphs locates preference switches; training/official test data stay disjoint.
-            self.dev_env = CVRPEnv(**official.env_params)
+            self.dev_env = make_env(decoder, **official.env_params)
             devices = [self.device.index] if self.device.type == 'cuda' else []
             with torch.random.fork_rng(devices=devices):
                 torch.random.default_generator.manual_seed(7283)
                 if devices:
                     torch.cuda.manual_seed(7283)
                 self.dev_env.load_problems(8)
-        if args.resume:
-            self.restore(args.resume)
+        if checkpoint is not None:
+            self.restore(checkpoint)
         elif self.variant == 'po':
             self.refresh_sampler()
 
@@ -98,7 +109,9 @@ class Trainer(CVRPTrainer):
         self.env.load_problems(batch_size, problems=tuple(x.to(self.device) for x in problems))
         t, = self.sampler.sample(1)
         pref = torch.tensor([t, 1 - t], dtype=torch.float32, device=self.device)
-        costs, log_prob = rollout(self.model, self.env, pref)
+        supervision = self.po_options['supervision'] if self.po_options['aux_weight'] else 'none'
+        fork_steps = [] if supervision == 'branch' else None
+        costs, log_prob = rollout(self.model, self.env, pref, fork_steps)
         weighted = (costs * pref).sum(dim=-1)
         if self.variant == 'po':
             loss = preference_loss(weighted, log_prob)
@@ -107,9 +120,25 @@ class Trainer(CVRPTrainer):
             loss = -((reward - reward.mean(dim=1, keepdim=True)) * log_prob).mean()
         self.optimizer.zero_grad()
         loss.backward()
+        total_loss = loss.detach()
+        if supervision != 'none':
+            # Accumulate the auxiliary gradients after freeing the main rollout graph.
+            actions = self.env.selected_node_list
+            beta = self.po_options['aux_beta']
+            weight = self.po_options['aux_weight']
+            if supervision == 'replay':
+                for objective in (0, 1):
+                    aux = replay_endpoint_loss(self.model, self.env, actions, costs, objective, beta)
+                    aux = aux * (weight / 2)
+                    aux.backward()
+                    total_loss = total_loss + aux.detach()
+            else:
+                aux = weight * branch_loss(self.model, self.env, actions, beta, fork_steps)
+                aux.backward()
+                total_loss = total_loss + aux.detach()
         self.optimizer.step()
         best = costs[torch.arange(batch_size), weighted.argmin(dim=1)].mean(dim=0)
-        return best[0].item(), best[1].item(), loss.item()
+        return best[0].item(), best[1].item(), total_loss.item()
 
     @torch.no_grad()
     def refresh_sampler(self):
@@ -131,6 +160,8 @@ class Trainer(CVRPTrainer):
                      scheduler_state_dict=self.scheduler.state_dict(), result_log=(list(keys), values),
                      cpu_rng=torch.get_rng_state(),
                      cuda_rng=torch.cuda.get_rng_state(self.device) if self.device.type == 'cuda' else None)
+        if self.variant == 'po':
+            state['po_options'] = self.po_options
         if self.variant == 'task':
             # Store NumPy's MT19937 keys as plain integers for weights_only loading.
             algorithm, keys, *position = np.random.get_state()
@@ -141,8 +172,7 @@ class Trainer(CVRPTrainer):
         torch.save(state, path.with_suffix('.pt.tmp'))
         path.with_suffix('.pt.tmp').replace(path)
 
-    def restore(self, path):
-        state = torch.load(path, map_location='cpu', weights_only=True)
+    def restore(self, state):
         if state['variant'] != self.variant:
             raise ValueError(f"Checkpoint belongs to {state['variant']}, requested {self.variant}")
         self.model.load_state_dict(state['model_state_dict'])
@@ -185,7 +215,12 @@ class Trainer(CVRPTrainer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('variant', choices=('boundary', 'task', 'po'))
-    parser.add_argument('--output', type=Path, help='Run directory (default: runs/<variant> next to this script)')
+    parser.add_argument('--decoder', choices=DECODERS, help='PO decoder (default: original)')
+    parser.add_argument('--supervision', choices=('none', 'replay', 'branch'),
+                        help='Auxiliary PO supervision (default: none)')
+    parser.add_argument('--aux-weight', type=float, help='Weight of the auxiliary loss (default: 1)')
+    parser.add_argument('--aux-beta', type=float, help='Beta for auxiliary ranking only (default: 0.03)')
+    parser.add_argument('--output', type=Path, help='Run directory (default: runs/<experiment> or the resume directory)')
     parser.add_argument('--device', type=torch.device, default=torch.device('cuda:0'))
     parser.add_argument('--seed', type=int)
     parser.add_argument('--epochs', type=int, default=official.trainer_params['epochs'])
@@ -197,11 +232,36 @@ def main():
         parser.error('Epochs, episodes and batch size must be positive')
     if args.device.type == 'cuda' and args.device.index is None:
         args.device = torch.device('cuda:0')
-    args.output = (args.output or Path(__file__).resolve().parent / 'runs' / args.variant).resolve()
+    checkpoint = torch.load(args.resume, map_location='cpu', weights_only=True) if args.resume else None
+    previous = checkpoint.get('po_options', PO_DEFAULTS) if checkpoint else PO_DEFAULTS
+    args.po_options = {key: previous[key] if getattr(args, key) is None else getattr(args, key)
+                       for key in PO_DEFAULTS}
+    if checkpoint and args.po_options != previous:
+        parser.error('--resume must use the training settings saved in the checkpoint')
+    if args.variant != 'po' and args.po_options != PO_DEFAULTS:
+        parser.error('--decoder and auxiliary supervision are for the po variant')
+    decoder, supervision = args.po_options['decoder'], args.po_options['supervision']
+    weight, beta = args.po_options['aux_weight'], args.po_options['aux_beta']
+    if not math.isfinite(weight) or weight < 0 or not math.isfinite(beta) or beta <= 0:
+        parser.error('--aux-weight must be finite and nonnegative, --aux-beta finite and positive')
+    if supervision == 'none' and (weight, beta) != (PO_DEFAULTS['aux_weight'], PO_DEFAULTS['aux_beta']):
+        parser.error('select --supervision replay or branch when configuring the auxiliary loss')
+    run = [args.variant]
+    if decoder != 'original':
+        run.append(decoder)
+    if supervision != 'none':
+        run.append(supervision)
+        for key in ('aux_weight', 'aux_beta'):
+            if args.po_options[key] != PO_DEFAULTS[key]:
+                run.append(f'{key}-{args.po_options[key]}')
+    default_output = args.resume.parent if args.resume else Path(__file__).resolve().parent / 'runs' / '_'.join(run)
+    args.output = (args.output or default_output).resolve()
     create_logger(log_file={'filepath': str(args.output), 'filename': 'run_log'})
     logging.info('WE-CA Bi-CVRP50 variant=%s epochs=%s episodes=%s B=%s K=1 POMO=50 seed=%s device=%s',
                  args.variant, args.epochs, args.episodes, args.batch_size, args.seed, args.device)
-    Trainer(args).run()
+    if args.variant == 'po':
+        logging.info('PO options: %s', args.po_options)
+    Trainer(args, checkpoint).run()
 
 
 if __name__ == '__main__':

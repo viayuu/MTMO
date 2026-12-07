@@ -1,4 +1,4 @@
-"""Objective conditioning before the first layer of the official WE-CA encoder."""
+"""Objective conditioning for the WE-CA encoder and POMO decoder."""
 import sys
 from pathlib import Path
 
@@ -8,7 +8,12 @@ from torch import nn
 
 POMO = Path(__file__).resolve().parents[1] / 'WE-CA/WE-CA/MOCVRP/POMO'
 sys.path[:0] = [str(POMO), str(POMO.parent), str(POMO.parents[1])]
-from MOCVRPModel import CVRPModel
+from MOCVRPEnv import CVRPEnv
+from MOCVRPModel import CVRPModel, _get_encoding, multi_head_attention, reshape_by_heads
+
+
+DECODERS = ('original', 'history', 'dual', 'dual_history', 'dual_equal')
+HISTORY_DECODERS = ('history', 'dual_history', 'dual_equal')
 
 
 def adapter(dim):
@@ -58,7 +63,110 @@ class ObjectiveEncoder(nn.Module):
         return out
 
 
-def make_model(variant, **model_params):
+class RouteHistoryEnv(CVRPEnv):
+    def reset(self):
+        result = super().reset()
+        self.step_state.current_route_length = torch.zeros_like(self.load)
+        self.step_state.longest_closed_route = torch.zeros_like(self.load)
+        return result
+
+    def step(self, selected):
+        state = self.step_state
+        if self.current_node is not None:
+            last_xy = self.depot_node_xy[self.BATCH_IDX, self.current_node]
+            next_xy = self.depot_node_xy[self.BATCH_IDX, selected]
+            length = state.current_route_length + (next_xy - last_xy).norm(dim=-1)
+            at_depot = selected == 0
+            state.longest_closed_route = torch.where(
+                at_depot, torch.maximum(length, state.longest_closed_route), state.longest_closed_route)
+            state.current_route_length = length.masked_fill(at_depot, 0)
+        return super().step(selected)
+
+
+def make_env(decoder='original', **env_params):
+    env_class = RouteHistoryEnv if decoder in HISTORY_DECODERS else CVRPEnv
+    return env_class(**env_params)
+
+
+def query_residual(input_dim, output_dim):
+    layers = nn.Sequential(nn.Linear(input_dim, 16, bias=False), nn.Linear(16, output_dim, bias=False))
+    nn.init.zeros_(layers[-1].weight)
+    return layers
+
+
+class ObjectiveModel(CVRPModel):
+    def __init__(self, decoder, **model_params):
+        super().__init__(**model_params)
+        self.encoder = ObjectiveEncoder(self.encoder, 'po')
+        self.decoder_mode = decoder
+        in_dim = self.decoder.Wq_last.in_features
+        out_dim = self.decoder.Wq_last.out_features
+        if decoder == 'history':
+            self.history_query = nn.Linear(2, out_dim, bias=False)
+            nn.init.zeros_(self.history_query.weight)
+        else:
+            self.distance_query = query_residual(in_dim, out_dim)
+            self.makespan_query = query_residual(in_dim + (2 if decoder in HISTORY_DECODERS else 0), out_dim)
+
+    def pre_forward(self, reset_state, pref):
+        super().pre_forward(reset_state, pref)
+        # One weight vector per rollout. Decide which attention to run only once.
+        self.weights = (0.5, 0.5) if self.decoder_mode == 'dual_equal' else pref.tolist()
+
+    def probabilities(self, state, last):
+        decoder = self.decoder
+        x = torch.cat((last, state.load[:, :, None]), dim=-1)
+        base = decoder.Wq_last(x)
+        mask = torch.nn.functional.pad(state.ninf_mask, (0, 1))  # WE-CA preference token is visible
+
+        def read(query):
+            heads = reshape_by_heads(query, head_num=self.model_params['head_num'])
+            return multi_head_attention(heads, decoder.k, decoder.v, rank3_ninf_mask=mask)
+
+        if self.decoder_mode in HISTORY_DECODERS:
+            history = torch.stack((state.current_route_length, state.longest_closed_route), dim=-1)
+        if self.decoder_mode == 'history':
+            context = read(base + self.history_query(history))
+        else:
+            wd, wm = self.weights
+            if wd:
+                context = read(base + self.distance_query(x))
+            if wm:
+                m_input = torch.cat((x, history), dim=-1) if self.decoder_mode in HISTORY_DECODERS else x
+                m_context = read(base + self.makespan_query(m_input))
+                context = torch.lerp(context, m_context, wm) if wd else m_context
+
+        score = torch.matmul(decoder.multi_head_combine(context), decoder.single_head_key)
+        scaled = score / self.model_params['sqrt_embedding_dim']
+        logits = self.model_params['logit_clipping'] * scaled.tanh()
+        return (logits + state.ninf_mask).softmax(dim=-1)
+
+    def forward(self, state):
+        if state.selected_count < 2:
+            return super().forward(state)
+        probs = action_probs(self, state)
+        if self.training or self.model_params['eval_type'] == 'softmax':
+            while True:
+                with torch.no_grad():
+                    selected = probs.flatten(0, 1).multinomial(1).view_as(state.current_node)
+                prob = probs[state.BATCH_IDX, state.POMO_IDX, selected]
+                if (prob != 0).all():
+                    return selected, prob
+        return probs.argmax(dim=-1), None
+
+
+def action_probs(model, state):
+    last = _get_encoding(model.encoded_nodes, state.current_node)
+    if isinstance(model, ObjectiveModel):
+        return model.probabilities(state, last)
+    return model.decoder(last, state.load, ninf_mask=state.ninf_mask)
+
+
+def make_model(variant, decoder='original', **model_params):
+    if decoder != 'original':
+        if variant != 'po' or decoder not in DECODERS:
+            raise ValueError(f'Unsupported {variant=} with {decoder=}')
+        return ObjectiveModel(decoder, **model_params)
     model = CVRPModel(**model_params)
     if variant != 'boundary':
         model.encoder = ObjectiveEncoder(model.encoder, variant)

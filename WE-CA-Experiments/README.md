@@ -44,6 +44,8 @@ python WE-CA-Experiments/evaluate.py task WE-CA-Experiments/runs/task/checkpoint
 
 三条训练命令各自独立。用固定种子可复跑各组，所有组在同一份测试题上配对比较。三个变体均支持 `--resume FILE`，评测可用 `--output FILE` 保存 JSON。
 
+实验三的后续方案共用 `train.py po` 入口。`--decoder` 选择解码架构，`--supervision` 选择端点整路线重放或同前缀分支监督。五组方案、消融、损失定义和运行命令见[目标感知实验说明](OBJECTIVE_EXPERIMENTS.md)。
+
 ```bash
 python WE-CA-Experiments/reproduce.py published
 python WE-CA-Experiments/reproduce.py scratch

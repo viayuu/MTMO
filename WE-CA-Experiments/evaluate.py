@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
@@ -9,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from variants import POMO, make_model
+from variants import POMO, make_env, make_model
 import MOCVRPTester
 from utils.cal_pareto_demo import Pareto_sols
 from utils.cal_ps_hv import cal_ps_hv
@@ -45,11 +46,13 @@ def evaluate(checkpoint, variant='official', device='cuda:0', batch_size=200, au
                   cuda_device_num=device.index or 0, test_batch_size=batch_size)
     # POMO-U and POMO ship identical model code and use the same sizes at N=50.
     factory = MOCVRPTester.Model
+    env_factory = MOCVRPTester.Env
     if variant not in ('official', 'unified'):
-        def factory(**params):
-            return make_model(variant, **params)
+        decoder = saved.get('po_options', {}).get('decoder', 'original')
+        factory = partial(make_model, variant, decoder=decoder)
+        env_factory = partial(make_env, decoder)
 
-    with patch.object(MOCVRPTester, 'Model', factory):
+    with patch.object(MOCVRPTester, 'Model', factory), patch.object(MOCVRPTester, 'Env', env_factory):
         tester = MOCVRPTester.CVRPTester(official.env_params, official.model_params, config,
                                           checkpoint_dict=saved)
     if variant == 'task':
@@ -63,6 +66,8 @@ def evaluate(checkpoint, variant='official', device='cuda:0', batch_size=200, au
     ref = np.array([45., 4.])
     report = dict(variant=variant, checkpoint=str(checkpoint), epoch=saved['epoch'], dataset=str(dataset),
                   instances=count, preferences=len(directions), reference=ref.tolist(), results={})
+    if 'po_options' in saved:
+        report['po_options'] = saved['po_options']
     for aug in augmentations:
         config['aug_factor'] = aug
         front = torch.empty(count, len(directions), 2, device='cpu')
