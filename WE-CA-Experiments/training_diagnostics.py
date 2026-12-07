@@ -17,7 +17,7 @@ class TrainingDiagnostics:
         self.batch = self.batches = self.graphs = 0
         self.sums = Counter()
         # A restart replays any windows beyond the last restored checkpoint.
-        if completed_epoch and path.exists():
+        if path.exists():
             with path.open('rb+') as f:
                 while True:
                     pos = f.tell()
