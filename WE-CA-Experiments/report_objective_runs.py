@@ -56,7 +56,7 @@ def formal(path):
     return report
 
 
-def render(group):
+def render(group, e4=False):
     reference_dir = group / 'reference'
     baseline_file = reference_dir / 'baselines.csv'
     hgs, pomo = {}, {'1x': {}, '8x': {}}
@@ -75,9 +75,10 @@ def render(group):
     if reference:
         final_reports.append(('已有实验三 PO', reference))
     phases = 0
-    for plan, (name, method) in PLANS.items():
+    plans = {'E4': ('Encoder 双目标全局摘要', None)} if e4 else PLANS
+    for plan, (name, method) in plans.items():
         label = f'{plan} · {name}'
-        folder = group / f'plan{plan}'
+        folder = group / ('E4' if e4 else f'plan{plan}')
         hw = read(folder / 'hardware.json')
         status = read(folder / 'status.json')
         flow = read(folder / 'flow-status.json')
@@ -100,7 +101,7 @@ def render(group):
         if not phase:
             phase = '等待进程启动'
         if (folder / 'supervisor.failed').exists() and stage != 'complete':
-            phase = f'[进程失败](plan{plan}/supervisor.log)'
+            phase = f'[进程失败]({folder.name}/supervisor.log)'
         rows = diagnostics(folder / 'training/diagnostics.jsonl')
         graphs = sum(row['graphs'] for row in rows)
         train_time = sum(row['batches'] * row['batch_seconds'] for row in rows)
@@ -108,7 +109,7 @@ def render(group):
         if stage == 'training' and not rows:
             phase += '（首个训练窗口待写入）'
         checkpoint = max((int(path.stem.rsplit('-', 1)[1]) for path in (folder / 'training').glob('checkpoint_mocvrp-*.pt')), default=0)
-        address = f"[{hw['node']} · {hw['gpu']} · {hw['uuid'][-8:]}](plan{plan}/hardware.json)" if hw else '待绑定'
+        address = f"[{hw['node']} · {hw['gpu']} · {hw['uuid'][-8:]}]({folder.name}/hardware.json)" if hw else '待绑定'
         progress.append([label, phase, address, coefficients, checkpoint, f'{graphs:,}'])
         if latest:
             grad_key = 'weighted_aux_grad_norm'
@@ -130,7 +131,7 @@ def render(group):
         if valid:
             last = valid[-1]
             v = last['results']['1x']
-            validation.append([label, f"[{last['epoch']}](plan{plan}/validation/{val_paths[-1].name})",
+            validation.append([label, f"[{last['epoch']}]({folder.name}/validation/{val_paths[-1].name})",
                                f"{v['mean_hv']:.6f}", f"{v['mean_D']:.6f}", f"{v['mean_M']:.6f}"])
         else:
             validation.append([label, '待验证', '—', '—', '—'])
@@ -168,8 +169,9 @@ def render(group):
             vs_pomo = paired_interval([current[i]['D'] - pomo[a][i] for i in current]) if hgs else '—'
             comparison.append([label, a, *differences, vs_pomo])
 
-    lines = ['# WE-CA Bi-CVRP50 四组实验', '',
-             f'更新于 {datetime.now().astimezone().isoformat(timespec="minutes")}，已取得 {phases}/4 份正式测试结果。', '']
+    title = 'E4 · Encoder 双目标全局摘要' if e4 else '四组实验'
+    lines = [f'# WE-CA Bi-CVRP50 {title}', '',
+             f'更新于 {datetime.now().astimezone().isoformat(timespec="minutes")}，已取得 {phases}/{len(plans)} 份正式测试结果。', '']
     lines += table('训练进度', ['方案', '当前阶段', 'GPU', '辅助权重 / β', '已保存轮次', '已记录训练题数'], progress)
     if signals:
         lines += table('最近训练窗口', ['方案', '轮 / 窗口末批', '主 PO', 'D 辅助', 'M 辅助', '主梯度范数', '加权辅助梯度范数', '标签覆盖'], signals)
@@ -189,8 +191,10 @@ def render(group):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('group', type=Path)
-    group = parser.parse_args().group.resolve()
-    content = render(group)
+    parser.add_argument('--e4', action='store_true', help='Report the standalone E4 run')
+    args = parser.parse_args()
+    group = args.group.resolve()
+    content = render(group, args.e4)
     with NamedTemporaryFile('w', dir=group, delete=False) as f:
         f.write(content)
     path = group / 'report.md'

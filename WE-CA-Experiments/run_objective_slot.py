@@ -27,10 +27,13 @@ def write_json(path, document):
 def run(args, folder):
     dev = (args.dev_data or args.group / 'dev64.pt').resolve()
     training = folder / 'training'
-    decoder, supervision = SCHEMES[args.scheme]
+    e4 = args.scheme == 'E4'
+    decoder, supervision = ('original', 'none') if e4 else SCHEMES[args.scheme]
     config = dict(scheme=args.scheme, decoder=decoder, supervision=supervision, seed=args.seed,
                   epochs=args.epochs, episodes=args.episodes, batch_size=args.batch_size,
                   dev_sha256=hashlib.sha256(dev.read_bytes()).hexdigest())
+    if e4:
+        config['encoder'] = 'dual_summary'
     if supervision != 'none':
         config.update(aux_weight=args.aux_weight, aux_beta=args.aux_beta)
     config_path = folder / 'settings.json'
@@ -64,6 +67,8 @@ def run(args, folder):
             cmd = ['train.py', 'po', '--decoder', decoder, '--supervision', supervision,
                    '--epochs', epoch, '--episodes', args.episodes, '--batch-size', args.batch_size,
                    '--seed', args.seed, '--device', args.device, '--output', training]
+            if e4:
+                cmd.extend(['--encoder', config['encoder']])
             if supervision != 'none':
                 cmd.extend(['--aux-weight', args.aux_weight, '--aux-beta', args.aux_beta])
             checkpoints = {int(p.stem.split('-')[-1]): p for p in training.glob('checkpoint_mocvrp-*.pt')}
@@ -86,7 +91,7 @@ def run(args, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('group', type=Path)
-    parser.add_argument('scheme', type=int, choices=SCHEMES)
+    parser.add_argument('scheme', choices=[*map(str, SCHEMES), 'E4'])
     parser.add_argument('--dev-data', type=Path)
     parser.add_argument('--aux-weight', type=float, default=1.)
     parser.add_argument('--aux-beta', type=float, default=.03)
@@ -99,7 +104,9 @@ def main():
     args = parser.parse_args()
     if min(args.epochs, args.episodes, args.batch_size, args.eval_batch_size) < 1:
         parser.error('training and evaluation sizes must be positive')
-    folder = args.group.resolve() / f'plan{args.scheme}'
+    if args.scheme != 'E4':
+        args.scheme = int(args.scheme)
+    folder = args.group.resolve() / ('E4' if args.scheme == 'E4' else f'plan{args.scheme}')
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / 'slot.lock').open('a') as lock:
         flock(lock, LOCK_EX | LOCK_NB)

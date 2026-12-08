@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 
 from sampler import PreferenceSampler
-from variants import DECODERS, make_env, make_model  # also registers the official CVRP50 module paths
+from variants import DECODERS, ENCODERS, make_env, make_model  # also registers the official CVRP50 module paths
 from endpoint_replay import replay_endpoint_loss
 from branch_supervision import branch_loss
 from training_diagnostics import TrainingDiagnostics, grad_norm
@@ -23,7 +23,7 @@ cwd = os.getcwd()
 import train_mocvrp_n50 as official
 os.chdir(cwd)
 
-PO_DEFAULTS = dict(decoder='original', supervision='none', aux_weight=1., aux_beta=.03)
+PO_DEFAULTS = dict(encoder='original', decoder='original', supervision='none', aux_weight=1., aux_beta=.03)
 
 
 def rollout(model, env, pref, fork_steps=None):
@@ -56,7 +56,7 @@ class Trainer(CVRPTrainer):
         self.output = args.output
         if args.resume and checkpoint is None:
             checkpoint = torch.load(args.resume, map_location='cpu', weights_only=True)
-        previous = checkpoint.get('po_options', PO_DEFAULTS) if checkpoint else PO_DEFAULTS
+        previous = {**PO_DEFAULTS, **(checkpoint or {}).get('po_options', {})}
         self.po_options = getattr(args, 'po_options', previous)
         decoder = self.po_options['decoder']
         self.logger = logging.getLogger('trainer')
@@ -71,7 +71,8 @@ class Trainer(CVRPTrainer):
             torch.set_default_tensor_type(torch.FloatTensor)
         if args.seed is not None:
             torch.manual_seed(args.seed)
-        self.model = make_model(self.variant, decoder=decoder, **official.model_params)
+        self.model = make_model(self.variant, decoder=decoder, encoder=self.po_options.get('encoder', 'original'),
+                                **official.model_params)
         self.env = make_env(decoder, **official.env_params)
         if self.variant == 'task':
             if args.seed is not None:
@@ -240,6 +241,7 @@ class Trainer(CVRPTrainer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('variant', choices=('boundary', 'task', 'po'))
+    parser.add_argument('--encoder', choices=ENCODERS, help='PO encoder (default: original)')
     parser.add_argument('--decoder', choices=DECODERS, help='PO decoder (default: original)')
     parser.add_argument('--supervision', choices=('none', 'replay', 'branch'),
                         help='Auxiliary PO supervision (default: none)')
@@ -262,13 +264,13 @@ def main():
     if args.device.type == 'cuda' and args.device.index is None:
         args.device = torch.device('cuda:0')
     checkpoint = torch.load(args.resume, map_location='cpu', weights_only=True) if args.resume else None
-    previous = checkpoint.get('po_options', PO_DEFAULTS) if checkpoint else PO_DEFAULTS
+    previous = {**PO_DEFAULTS, **(checkpoint or {}).get('po_options', {})}
     args.po_options = {key: previous[key] if getattr(args, key) is None else getattr(args, key)
                        for key in PO_DEFAULTS}
     if checkpoint and args.po_options != previous:
         parser.error('--resume must use the training settings saved in the checkpoint')
     if args.variant != 'po' and args.po_options != PO_DEFAULTS:
-        parser.error('--decoder and auxiliary supervision are for the po variant')
+        parser.error('encoder, decoder and auxiliary options are for the po variant')
     decoder, supervision = args.po_options['decoder'], args.po_options['supervision']
     weight, beta = args.po_options['aux_weight'], args.po_options['aux_beta']
     if not math.isfinite(weight) or weight < 0 or not math.isfinite(beta) or beta <= 0:
@@ -276,6 +278,8 @@ def main():
     if supervision == 'none' and (weight, beta) != (PO_DEFAULTS['aux_weight'], PO_DEFAULTS['aux_beta']):
         parser.error('select --supervision replay or branch when configuring the auxiliary loss')
     run = [args.variant]
+    if args.po_options['encoder'] != 'original':
+        run.append(args.po_options['encoder'])
     if decoder != 'original':
         run.append(decoder)
     if supervision != 'none':

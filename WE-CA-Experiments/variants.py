@@ -9,9 +9,10 @@ from torch import nn
 POMO = Path(__file__).resolve().parents[1] / 'WE-CA/WE-CA/MOCVRP/POMO'
 sys.path[:0] = [str(POMO), str(POMO.parent), str(POMO.parents[1])]
 from MOCVRPEnv import CVRPEnv
-from MOCVRPModel import CVRPModel, _get_encoding, multi_head_attention, reshape_by_heads
+from MOCVRPModel import CVRPModel, FiLM, _get_encoding, multi_head_attention, reshape_by_heads
 
 
+ENCODERS = ('original', 'dual_summary')
 DECODERS = ('original', 'history', 'dual', 'dual_history', 'dual_equal')
 HISTORY_DECODERS = ('history', 'dual_history', 'dual_equal')
 
@@ -24,7 +25,7 @@ def adapter(dim):
 
 
 class ObjectiveEncoder(nn.Module):
-    def __init__(self, encoder, variant):
+    def __init__(self, encoder, variant, mode='original'):
         super().__init__()
         self.embedding_depot = encoder.embedding_depot
         self.embedding_node = encoder.embedding_node
@@ -41,6 +42,11 @@ class ObjectiveEncoder(nn.Module):
             self.joint_adapter = adapter(dim)
         else:
             raise ValueError(f'Unknown encoder variant: {variant}')
+        self.summary_queries = None
+        if mode == 'dual_summary':
+            self.summary_queries = nn.Parameter(torch.randn(2, dim))
+            self.summary_film = FiLM(dim, dim)
+            nn.init.zeros_(self.summary_film.gb_weights.weight)
 
     def forward(self, depot_xy, node_xy_demand, pref):
         depot = self.embedding_depot(depot_xy)
@@ -52,8 +58,16 @@ class ObjectiveEncoder(nn.Module):
             depot = depot + self.task_embedding[task]
         nodes = torch.cat((depot, self.embedding_node(node_xy_demand)), dim=1)
         if self.variant == 'po':
+            physical_nodes = nodes
             nodes = (nodes + wd * self.distance_adapter(nodes) + wm * self.makespan_adapter(nodes)
                      + (4 * wd * wm) * self.joint_adapter(nodes))
+            if self.summary_queries is not None:
+                # The two queries read the depot and customers once per graph.
+                scores = self.summary_queries @ physical_nodes.transpose(1, 2)
+                attention = (scores / physical_nodes.size(-1)**0.5).softmax(dim=-1)
+                summaries = attention @ physical_nodes
+                context = (pref @ summaries).unsqueeze(1)
+                nodes = nodes + self.summary_film(context, nodes)
 
         # WE-CA's native preference token and its FiLM attention layers.
         embedded_pref = self.embedding_pref(pref)[None, None, :].expand(nodes.size(0), 1, -1)
@@ -95,9 +109,9 @@ def query_residual(input_dim, output_dim):
 
 
 class ObjectiveModel(CVRPModel):
-    def __init__(self, decoder, **model_params):
+    def __init__(self, decoder, encoder='original', **model_params):
         super().__init__(**model_params)
-        self.encoder = ObjectiveEncoder(self.encoder, 'po')
+        self.encoder = ObjectiveEncoder(self.encoder, 'po', encoder)
         self.decoder_mode = decoder
         in_dim = self.decoder.Wq_last.in_features
         out_dim = self.decoder.Wq_last.out_features
@@ -162,12 +176,14 @@ def action_probs(model, state):
     return model.decoder(last, state.load, ninf_mask=state.ninf_mask)
 
 
-def make_model(variant, decoder='original', **model_params):
+def make_model(variant, decoder='original', encoder='original', **model_params):
+    if encoder not in ENCODERS or (encoder != 'original' and variant != 'po'):
+        raise ValueError(f'Unsupported {variant=} with {encoder=}')
     if decoder != 'original':
         if variant != 'po' or decoder not in DECODERS:
             raise ValueError(f'Unsupported {variant=} with {decoder=}')
-        return ObjectiveModel(decoder, **model_params)
+        return ObjectiveModel(decoder, encoder, **model_params)
     model = CVRPModel(**model_params)
     if variant != 'boundary':
-        model.encoder = ObjectiveEncoder(model.encoder, variant)
+        model.encoder = ObjectiveEncoder(model.encoder, variant, encoder)
     return model

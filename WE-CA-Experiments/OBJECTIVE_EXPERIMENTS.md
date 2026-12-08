@@ -62,3 +62,11 @@ python WE-CA-Experiments/evaluate.py po WE-CA-Experiments/runs/po_dual_history_b
 训练目录下的 `diagnostics.jsonl` 每 50 批写一个窗口，首批和每轮尾窗也写入。每个窗口记录主 PO 与两端点原始辅助损失、批次时间、峰值已分配显存，以及抽样批次上的主梯度和已乘权重的辅助梯度范数。重放记录冲突题数和冲突对数。分支记录 D/M 非平局、两端都有胜者及翻转次数，以及回仓—客户、客户—客户的对数，翻转比例以两端都严格的题为分母。训练步时间与验证、最终测试用时在报告中分列；跨型号 GPU 的耗时要结合硬件读取。
 
 在同一组目录内先用 `python evaluate.py make-dev GROUP/dev64.pt` 生成开发集，将实验三权重放到 `GROUP/reference/experiment3.pt`。四张独立可见的卡各运行 `python run_objective_flow.py GROUP N`，其中 N 分别为 3、2、1、5。相同命令可用完整 checkpoint 接续训练，并补齐验证和最终测试。执行 `python report_objective_runs.py GROUP` 更新 `GROUP/report.md`，有历史 HGS/POMO 的逐题表时可放在 `GROUP/reference/baselines.csv`。各组的解质量和训练用时应在相同数据、相同解码预算的对应栏比较。此次一次训练种子的逐题区间衡量题目间波动。
+
+## E4 · Encoder 双目标全局摘要
+
+按改进项编号，上一批的方案 3 是 E3＋E5（E6），方案 2 是 E2，方案 1 是 E1，方案 5 是 E2＋E3＋E5（E12）。旧方案 4 是双查询、路线历史和端点重放（E11）。本节的 E4 单独比较实验三 WE-CA-PO（E0）与 E0 加双目标全局摘要。
+
+E4 用两个可学习的 128 维 Query 对仓库和 50 位客户的初始节点嵌入分别做缩放点积注意力。按当前偏好加权得到一个实例摘要，用共享的 WE-CA FiLM 产生通道缩放与偏移，以残差形式加到原三个 adapter 的输出。FiLM 投影零初始化，初始化时与 E0 的选点分布一致。两枚 Query 只用于读图，decoder 仍从原 51 个物理节点里选点。新增 33,024 个参数，每题每个偏好读图一次，各 POMO 起点复用结果。
+
+单独训练的入口为 `python train.py po --encoder dual_summary --seed 2023`。完整流程在本目录执行 `python run_objective_slot.py GROUP E4 --dev-data PATH/TO/dev64.pt`，训练和评测产物在 `GROUP/E4/`。正式预算、主 PO、三组输入 adapter、偏好采样器和 decoder 均沿用 E0。第 1 轮及之后每 5 轮在相同的 64 道开发题上验证；第 200 轮在官方 200 题、101 个偏好下分别评测 1× 和 8×，保存逐题 HV 与两个端点的实际目标值。
