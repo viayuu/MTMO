@@ -176,7 +176,7 @@ def action_probs(model, state):
     return model.decoder(last, state.load, ninf_mask=state.ninf_mask)
 
 
-def make_model(variant, decoder='original', encoder='original', **model_params):
+def make_model(variant, decoder='original', encoder='original', omit_adapter=False, **model_params):
     if encoder not in ENCODERS or (encoder != 'original' and variant != 'po'):
         raise ValueError(f'Unsupported {variant=} with {encoder=}')
     if decoder != 'original':
@@ -184,6 +184,6 @@ def make_model(variant, decoder='original', encoder='original', **model_params):
             raise ValueError(f'Unsupported {variant=} with {decoder=}')
         return ObjectiveModel(decoder, encoder, **model_params)
     model = CVRPModel(**model_params)
-    if variant != 'boundary':
+    if variant != 'boundary' and not omit_adapter:
         model.encoder = ObjectiveEncoder(model.encoder, variant, encoder)
     return model

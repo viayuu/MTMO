@@ -1,4 +1,4 @@
-"""Refresh the joint Markdown report for the four Bi-CVRP50 runs."""
+"""Refresh a joint Markdown report for Bi-CVRP50 runs."""
 import argparse
 import csv
 from datetime import datetime
@@ -11,10 +11,12 @@ from tempfile import NamedTemporaryFile
 
 PLANS = {3: ('双查询＋历史', None), 2: ('分支', 'branch'),
          1: ('重放', 'replay'), 5: ('双查询＋历史＋分支', 'branch')}
+ABLATIONS = {'no_po': ('恢复 REINFORCE', None), 'no_adapter': ('恢复原版编码器', None),
+             'no_sampling': ('恢复 Dirichlet(1,1)', None)}
 STAGES = {'training': '训练', 'validation': '开发集验证', 'official_test': '正式测试',
           'complete': '完成', 'failed': '运行失败', 'reference_test': '复测实验三正式基线',
           'waiting_for_branch_selection': '等待方案 2 的共享系数', 'waiting_for_plan2_retry': '等待方案 2 重试',
-          'running_slot': '正式训练准备中', 'calibration': '辅助系数筛选'}
+          'running_slot': '正式训练准备中', 'calibration': '辅助系数筛选', 'queued': '单卡排队'}
 
 
 def read(path):
@@ -56,7 +58,7 @@ def formal(path):
     return report
 
 
-def render(group, e4=False):
+def render(group, e4=False, ablation=False):
     reference_dir = group / 'reference'
     baseline_file = reference_dir / 'baselines.csv'
     hgs, pomo = {}, {'1x': {}, '8x': {}}
@@ -76,9 +78,11 @@ def render(group, e4=False):
         final_reports.append(('已有实验三 PO', reference))
     phases = 0
     plans = {'E4': ('Encoder 双目标全局摘要', None)} if e4 else PLANS
+    if ablation:
+        plans = ABLATIONS
     for plan, (name, method) in plans.items():
         label = f'{plan} · {name}'
-        folder = group / ('E4' if e4 else f'plan{plan}')
+        folder = group / (f'plan{plan}' if isinstance(plan, int) else plan)
         hw = read(folder / 'hardware.json')
         status = read(folder / 'status.json')
         flow = read(folder / 'flow-status.json')
@@ -99,7 +103,7 @@ def render(group, e4=False):
             complete = len(list(grid.glob('*/validation.json')))
             phase += f'（{complete}/4 个候选已验证）'
         if not phase:
-            phase = '等待进程启动'
+            phase = '单卡排队' if ablation else '等待进程启动'
         if (folder / 'supervisor.failed').exists() and stage != 'complete':
             phase = f'[进程失败]({folder.name}/supervisor.log)'
         rows = diagnostics(folder / 'training/diagnostics.jsonl')
@@ -110,7 +114,8 @@ def render(group, e4=False):
             phase += '（首个训练窗口待写入）'
         checkpoint = max((int(path.stem.rsplit('-', 1)[1]) for path in (folder / 'training').glob('checkpoint_mocvrp-*.pt')), default=0)
         address = f"[{hw['node']} · {hw['gpu']} · {hw['uuid'][-8:]}]({folder.name}/hardware.json)" if hw else '待绑定'
-        progress.append([label, phase, address, coefficients, checkpoint, f'{graphs:,}'])
+        loss_name = 'REINFORCE' if plan == 'no_po' else 'PO'
+        progress.append([label, phase, address, loss_name if ablation else coefficients, checkpoint, f'{graphs:,}'])
         if latest:
             grad_key = 'weighted_aux_grad_norm'
             if 'branch_pairs' in latest:
@@ -121,10 +126,11 @@ def render(group, e4=False):
                 evidence = (f"冲突题 {latest['replay_conflict_graphs']}/{latest['graphs']}，"
                             f"每题 {latest['replay_conflict_pairs_per_graph']:.1f} 对")
             else:
-                evidence = '主 PO'
+                evidence = loss_name
             values = [f'{latest[k]:.4f}' if k in latest else '—'
                       for k in ('main_loss', 'aux_D_loss', 'aux_M_loss', 'main_grad_norm', grad_key)]
-            signals.append([label, f"{latest['epoch']} / {latest['batch']}", *values, evidence])
+            window = [label, f"{latest['epoch']} / {latest['batch']}"]
+            signals.append(window + ([loss_name, values[0], values[3]] if ablation else [*values, evidence]))
 
         val_paths = sorted((folder / 'validation').glob('epoch-*.json'))
         valid = [read(p) for p in val_paths]
@@ -170,14 +176,22 @@ def render(group, e4=False):
             comparison.append([label, a, *differences, vs_pomo])
 
     title = 'E4 · Encoder 双目标全局摘要' if e4 else '四组实验'
+    if ablation:
+        title = '实验三逐项消融'
     lines = [f'# WE-CA Bi-CVRP50 {title}', '',
              f'更新于 {datetime.now().astimezone().isoformat(timespec="minutes")}，已取得 {phases}/{len(plans)} 份正式测试结果。', '']
-    lines += table('训练进度', ['方案', '当前阶段', 'GPU', '辅助权重 / β', '已保存轮次', '已记录训练题数'], progress)
+    if ablation:
+        lines += ['完整实验三使用 PO、三个 Adapter 和分层／自适应偏好采样。每组仅移除表中一项，均从头训练。', '']
+    lines += table('训练进度', ['方案', '当前阶段', 'GPU', '训练损失' if ablation else '辅助权重 / β', '已保存轮次', '已记录训练题数'], progress)
     if signals:
-        lines += table('最近训练窗口', ['方案', '轮 / 窗口末批', '主 PO', 'D 辅助', 'M 辅助', '主梯度范数', '加权辅助梯度范数', '标签覆盖'], signals)
-        lines += ['损失为窗口均值，梯度范数取窗口首批。分支翻转比例的分母只含两个端点都分出胜负的动作对。', '']
+        columns = (['损失类型', '主损失', '主梯度范数'] if ablation else
+                   ['主 PO', 'D 辅助', 'M 辅助', '主梯度范数', '加权辅助梯度范数', '标签覆盖'])
+        lines += table('最近训练窗口', ['方案', '轮 / 窗口末批', *columns], signals)
+        lines += ['损失为窗口均值，梯度范数取窗口首批。' if ablation else
+                  '损失为窗口均值，梯度范数取窗口首批。分支翻转比例的分母只含两个端点都分出胜负的动作对。', '']
     lines += table('最近一次独立开发集验证', ['方案', '轮次', '1× HV ↑', '1× 总路程 ↓', '1× 最长路线 ↓'], validation)
-    lines += ['开发集固定 64 题、21 个偏好。辅助系数筛选使用相同 64 题、11 个偏好，表中只列正式训练的周期验证。', '']
+    lines += ['开发集固定 64 题、21 个偏好。' if ablation else
+              '开发集固定 64 题、21 个偏好。辅助系数筛选使用相同 64 题、11 个偏好，表中只列正式训练的周期验证。', '']
     lines += table('实测计算开销', ['方案', '训练步累计 h', '最近窗口 s/batch', '训练峰值 GiB', '开发集推理累计 s', '正式 1× 推理 s', '正式 8× 推理 s'], timing)
     lines += ['训练耗时累计已写入诊断窗口的步数乘平均步时，显存按 PyTorch 分配量计。验证和测试列为构造解的时间，数据加载、HV 归档及辅助系数筛选耗时另计。', '']
     lines += table('正式测试', ['方案', '增强', 'HV ↑', '纯 D ↓', 'HGS Gap ↓', '纯 M ↓'], quality)
@@ -191,10 +205,12 @@ def render(group, e4=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('group', type=Path)
-    parser.add_argument('--e4', action='store_true', help='Report the standalone E4 run')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--e4', action='store_true', help='Report the standalone E4 run')
+    modes.add_argument('--ablation', action='store_true', help='Report all three leave-one-out runs')
     args = parser.parse_args()
     group = args.group.resolve()
-    content = render(group, args.e4)
+    content = render(group, args.e4, args.ablation)
     with NamedTemporaryFile('w', dir=group, delete=False) as f:
         f.write(content)
     path = group / 'report.md'

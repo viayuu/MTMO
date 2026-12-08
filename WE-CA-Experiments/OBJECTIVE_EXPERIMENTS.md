@@ -70,3 +70,23 @@ python WE-CA-Experiments/evaluate.py po WE-CA-Experiments/runs/po_dual_history_b
 E4 用两个可学习的 128 维 Query 对仓库和 50 位客户的初始节点嵌入分别做缩放点积注意力。按当前偏好加权得到一个实例摘要，用共享的 WE-CA FiLM 产生通道缩放与偏移，以残差形式加到原三个 adapter 的输出。FiLM 投影零初始化，初始化时与 E0 的选点分布一致。两枚 Query 只用于读图，decoder 仍从原 51 个物理节点里选点。新增 33,024 个参数，每题每个偏好读图一次，各 POMO 起点复用结果。
 
 单独训练的入口为 `python train.py po --encoder dual_summary --seed 2023`。完整流程在本目录执行 `python run_objective_slot.py GROUP E4 --dev-data PATH/TO/dev64.pt`，训练和评测产物在 `GROUP/E4/`。正式预算、主 PO、三组输入 adapter、偏好采样器和 decoder 均沿用 E0。第 1 轮及之后每 5 轮在相同的 64 道开发题上验证；第 200 轮在官方 200 题、101 个偏好下分别评测 1× 和 8×，保存逐题 HV 与两个端点的实际目标值。
+
+## 旧实验三的逐项移除消融
+
+对照是已完成的完整实验三（E0）。三组均从头训练，同一张卡依表中顺序执行。每组只替换一项，因而与 E0 的同题差值反映该项在其余两项都存在时的贡献。
+
+| 组 | 训练损失 | 编码器 | 每批偏好 |
+|---|---|---|---|
+| 完整实验三 E0 | PO | WE-CA＋D/M/DM 三个 adapter | 50% 分层、50% 自适应 |
+| `no_po` | WE-CA 的 POMO REINFORCE，使用同题 50 个起点的平均奖励作基线 | 同 E0 | 同 E0 |
+| `no_adapter` | 同 E0 | 官方 WE-CA，含原偏好 token 与 FiLM | 同 E0 |
+| `no_sampling` | 同 E0 | 同 E0 | 官方连续 Dirichlet(1,1)，全批共享一次抽样 |
+
+正式训练统一使用 Bi-CVRP50、种子 2023、B=64、K=1、50 个 POMO 起点，每轮 100,000 题，共 200 轮。开发集、官方测试集、加权和选解、1×/8× 与 E0 使用相同口径。每组先跑完训练、周期验证和最终测试，再进入下一组。以下命令可从已有检查点和评测接续。
+
+```bash
+for group_name in no_po no_adapter no_sampling; do
+    python run_objective_slot.py "$GROUP" "$group_name"
+done
+python report_objective_runs.py "$GROUP" --ablation
+```

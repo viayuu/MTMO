@@ -23,7 +23,8 @@ cwd = os.getcwd()
 import train_mocvrp_n50 as official
 os.chdir(cwd)
 
-PO_DEFAULTS = dict(encoder='original', decoder='original', supervision='none', aux_weight=1., aux_beta=.03)
+PO_DEFAULTS = dict(encoder='original', decoder='original', supervision='none', aux_weight=1., aux_beta=.03,
+                   omit='none')
 
 
 def rollout(model, env, pref, fork_steps=None):
@@ -58,6 +59,7 @@ class Trainer(CVRPTrainer):
             checkpoint = torch.load(args.resume, map_location='cpu', weights_only=True)
         previous = {**PO_DEFAULTS, **(checkpoint or {}).get('po_options', {})}
         self.po_options = getattr(args, 'po_options', previous)
+        self.omit = self.po_options.get('omit', 'none')
         decoder = self.po_options['decoder']
         self.logger = logging.getLogger('trainer')
         self.result_log = LogData()
@@ -72,15 +74,18 @@ class Trainer(CVRPTrainer):
         if args.seed is not None:
             torch.manual_seed(args.seed)
         self.model = make_model(self.variant, decoder=decoder, encoder=self.po_options.get('encoder', 'original'),
-                                **official.model_params)
+                                omit_adapter=self.omit == 'adapter', **official.model_params)
         self.env = make_env(decoder, **official.env_params)
-        if self.variant == 'task':
+        if self.variant != 'task':
+            self.graph_rng = torch.Generator(device='cpu')
+            self.graph_rng.manual_seed((torch.initial_seed() + 1) % (2**64))
+        self.sampler = None
+        if self.variant == 'task' or self.omit == 'sampling':
             if args.seed is not None:
                 np.random.seed(args.seed % (2**32))
         else:
-            self.graph_rng = torch.Generator(device='cpu')
-            self.graph_rng.manual_seed((torch.initial_seed() + 1) % (2**64))
             self.sampler = PreferenceSampler(self.variant, seed=args.seed)
+        self.adaptive_sampling = self.variant == 'po' and self.sampler is not None
         self.optimizer = torch.optim.Adam(self.model.parameters(), **official.optimizer_params['optimizer'])
         self.scheduler = torch.optim.lr_scheduler.MultiStepLR(self.optimizer, **official.optimizer_params['scheduler'])
         self.start_epoch = 1
@@ -88,7 +93,7 @@ class Trainer(CVRPTrainer):
         self.diagnostics = (TrainingDiagnostics(self.output / 'diagnostics.jsonl', interval, self.device,
                                                checkpoint['epoch'] if checkpoint else 0)
                             if self.variant == 'po' and interval else None)
-        if self.variant == 'po':
+        if self.adaptive_sampling:
             # A separate set of eight graphs locates preference switches; training/official test data stay disjoint.
             self.dev_env = make_env(decoder, **official.env_params)
             devices = [self.device.index] if self.device.type == 'cuda' else []
@@ -99,7 +104,7 @@ class Trainer(CVRPTrainer):
                 self.dev_env.load_problems(8)
         if checkpoint is not None:
             self.restore(checkpoint)
-        elif self.variant == 'po':
+        elif self.adaptive_sampling:
             self.refresh_sampler()
 
     def _train_one_batch(self, batch_size):
@@ -116,13 +121,17 @@ class Trainer(CVRPTrainer):
             problems = get_random_problems(batch_size, self.env.problem_size)
             self.graph_rng.set_state(torch.get_rng_state())
         self.env.load_problems(batch_size, problems=tuple(x.to(self.device) for x in problems))
-        t, = self.sampler.sample(1)
-        pref = torch.tensor([t, 1 - t], dtype=torch.float32, device=self.device)
+        if self.sampler is None:
+            weights = np.random.dirichlet((1, 1), None)  # WE-CA draws one preference per batch.
+        else:
+            t, = self.sampler.sample(1)
+            weights = [t, 1 - t]
+        pref = torch.tensor(weights, dtype=torch.float32, device=self.device)
         supervision = self.po_options['supervision'] if self.po_options['aux_weight'] else 'none'
         fork_steps = [] if supervision == 'branch' else None
         costs, log_prob = rollout(self.model, self.env, pref, fork_steps)
         weighted = (costs * pref).sum(dim=-1)
-        if self.variant == 'po':
+        if self.variant == 'po' and self.omit != 'po':
             loss = preference_loss(weighted, log_prob)
         else:
             reward = -weighted
@@ -185,12 +194,15 @@ class Trainer(CVRPTrainer):
         if self.variant == 'po':
             state['po_options'] = self.po_options
         if self.variant == 'task':
+            state['task_endpoint_width'] = self.model.encoder.task_endpoint_width
+        else:
+            state['graph_rng'] = self.graph_rng.get_state()
+        if self.sampler is None:
             # Store NumPy's MT19937 keys as plain integers for weights_only loading.
             algorithm, keys, *position = np.random.get_state()
             state['numpy_rng'] = (algorithm, keys.tolist(), *position)
-            state['task_endpoint_width'] = self.model.encoder.task_endpoint_width
         else:
-            state.update(preference_sampler=self.sampler.state_dict(), graph_rng=self.graph_rng.get_state())
+            state['preference_sampler'] = self.sampler.state_dict()
         torch.save(state, path.with_suffix('.pt.tmp'))
         path.with_suffix('.pt.tmp').replace(path)
 
@@ -209,8 +221,9 @@ class Trainer(CVRPTrainer):
         keys, values = state['result_log']
         self.result_log.set_raw_data((set(keys), values))
         if self.variant != 'task':
-            self.sampler.load_state_dict(state['preference_sampler'])
             self.graph_rng.set_state(state['graph_rng'])
+        if self.sampler is not None:
+            self.sampler.load_state_dict(state['preference_sampler'])
         elif 'numpy_rng' in state:
             np.random.set_state(state['numpy_rng'])
         else:
@@ -232,7 +245,7 @@ class Trainer(CVRPTrainer):
                 self.diagnostics.flush()
             for name, value in zip(('train_score_obj1', 'train_score_obj2', 'train_loss'), scores):
                 self.result_log.append(name, epoch, value)
-            if self.variant == 'po':
+            if self.adaptive_sampling:
                 self.refresh_sampler()
             if epoch in (1, epochs) or epoch % self.trainer_params['logging']['model_save_interval'] == 0:
                 self.save(epoch)
@@ -241,6 +254,8 @@ class Trainer(CVRPTrainer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('variant', choices=('boundary', 'task', 'po'))
+    parser.add_argument('--omit', choices=('none', 'po', 'adapter', 'sampling'),
+                        help='Leave one component out of the original PO experiment')
     parser.add_argument('--encoder', choices=ENCODERS, help='PO encoder (default: original)')
     parser.add_argument('--decoder', choices=DECODERS, help='PO decoder (default: original)')
     parser.add_argument('--supervision', choices=('none', 'replay', 'branch'),
@@ -272,12 +287,17 @@ def main():
     if args.variant != 'po' and args.po_options != PO_DEFAULTS:
         parser.error('encoder, decoder and auxiliary options are for the po variant')
     decoder, supervision = args.po_options['decoder'], args.po_options['supervision']
+    omit = args.po_options['omit']
+    if omit != 'none' and (args.po_options['encoder'], decoder, supervision) != ('original', 'original', 'none'):
+        parser.error('--omit removes one component from the original PO experiment')
     weight, beta = args.po_options['aux_weight'], args.po_options['aux_beta']
     if not math.isfinite(weight) or weight < 0 or not math.isfinite(beta) or beta <= 0:
         parser.error('--aux-weight must be finite and nonnegative, --aux-beta finite and positive')
     if supervision == 'none' and (weight, beta) != (PO_DEFAULTS['aux_weight'], PO_DEFAULTS['aux_beta']):
         parser.error('select --supervision replay or branch when configuring the auxiliary loss')
     run = [args.variant]
+    if omit != 'none':
+        run.append(f'without_{omit}')
     if args.po_options['encoder'] != 'original':
         run.append(args.po_options['encoder'])
     if decoder != 'original':

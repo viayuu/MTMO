@@ -97,7 +97,8 @@ def evaluate(checkpoint, variant='official', device='cuda:0', batch_size=200, au
     if variant not in ('official', 'unified'):
         options = saved.get('po_options', {})
         decoder = options.get('decoder', 'original')
-        factory = partial(make_model, variant, decoder=decoder, encoder=options.get('encoder', 'original'))
+        factory = partial(make_model, variant, decoder=decoder, encoder=options.get('encoder', 'original'),
+                          omit_adapter=options.get('omit') == 'adapter')
         env_factory = partial(make_env, decoder)
 
     with patch.object(MOCVRPTester, 'Model', factory), patch.object(MOCVRPTester, 'Env', env_factory):
