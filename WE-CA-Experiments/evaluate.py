@@ -116,7 +116,8 @@ def evaluate(checkpoint, variant='official', device='cuda:0', batch_size=200, au
     ref = np.array([45., 4.])
     report = dict(variant=variant, checkpoint=str(checkpoint), epoch=saved['epoch'], dataset=str(dataset),
                   split='development' if dev_data else 'official_test', dataset_sha256=hashlib.sha256(dataset.read_bytes()).hexdigest(),
-                  instances=count, preferences=len(directions), reference=ref.tolist(), results={})
+                  instances=count, preferences=len(directions), reference=ref.tolist(), results={},
+                  execution=dict(batch_size=min(count, batch_size), batches_per_preference=(count + batch_size - 1) // batch_size))
     if dev_data:
         report['dataset_seed'] = DEV_SEED
     if save_front:

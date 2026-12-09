@@ -65,7 +65,7 @@ python WE-CA-Experiments/evaluate.py po WE-CA-Experiments/runs/po_dual_history_b
 
 ## E4 · Encoder 双目标全局摘要
 
-按改进项编号，上一批的方案 3 是 E3＋E5（E6），方案 2 是 E2，方案 1 是 E1，方案 5 是 E2＋E3＋E5（E12）。旧方案 4 是双查询、路线历史和端点重放（E11）。本节的 E4 单独比较实验三 WE-CA-PO（E0）与 E0 加双目标全局摘要。
+按改进项编号，上一批的方案 3 是 E3+E5，方案 2 是 E2，方案 1 是 E1，方案 5 是 E2+E3+E5。旧方案 4 是双查询、路线历史和端点重放（E1+E3+E5）。本节的 E4 单独比较实验三 WE-CA-PO（E0）与 E0 加双目标全局摘要。
 
 E4 用两个可学习的 128 维 Query 对仓库和 50 位客户的初始节点嵌入分别做缩放点积注意力。按当前偏好加权得到一个实例摘要，用共享的 WE-CA FiLM 产生通道缩放与偏移，以残差形式加到原三个 adapter 的输出。FiLM 投影零初始化，初始化时与 E0 的选点分布一致。两枚 Query 只用于读图，decoder 仍从原 51 个物理节点里选点。新增 33,024 个参数，每题每个偏好读图一次，各 POMO 起点复用结果。
 
@@ -90,3 +90,14 @@ for group_name in no_po no_adapter no_sampling; do
 done
 python report_objective_runs.py "$GROUP" --ablation
 ```
+
+## E6 与 E7
+
+本项目的一个 `Exx` 表示一个独立版本。组合按组成版本用半角加号连接，例如 `E6+E7`。本轮两组从随机初始化开始训练 200 轮，共用 E0 的主 PO、输入 Adapter、B=64、K=1、50 个 POMO 起点和种子 2023。
+
+| 版本 | 改动 | 单独启用的参数 |
+| --- | --- | --- |
+| E6 | 每 6 个 batch 按 D、连续、连续、M、连续、连续分配偏好。两个端点各自在自己的偏好下生成 50 条候选并计算原主 PO | `--endpoint-sampling` |
+| E7 | 按偏好在纯 D、等权折中、纯 M 三套同初值的 decoder 投影之间线性插值，每步执行一次 WE-CA attention | `--decoder anchor` |
+
+正式运行名是 `E6` 和 `E6+E7`。在本目录运行 `python run_objective_slot.py GROUP E6` 及 `python run_objective_slot.py GROUP E6+E7`。每组只从自身的检查点恢复。开发集沿用 64 题和 21 个偏好。最终测试遵循作者的 Bi-CVRP50 配置，每个偏好一次送入全部 200 题，遍历 101 个偏好，分别报告 1× 和 8×。

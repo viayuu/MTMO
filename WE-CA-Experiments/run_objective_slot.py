@@ -17,6 +17,7 @@ SCHEMES = {
     5: ('dual_history', 'branch'),
 }
 ABLATIONS = ('no_po', 'no_adapter', 'no_sampling')
+ENDPOINTS = ('E6', 'E6+E7')
 
 
 def write_json(path, document):
@@ -30,11 +31,15 @@ def run(args, folder):
     training = folder / 'training'
     e4 = args.scheme == 'E4'
     decoder, supervision = SCHEMES.get(args.scheme, ('original', 'none'))
+    if args.scheme == 'E6+E7':
+        decoder = 'anchor'
     config = dict(scheme=args.scheme, decoder=decoder, supervision=supervision, seed=args.seed,
                   epochs=args.epochs, episodes=args.episodes, batch_size=args.batch_size,
                   dev_sha256=hashlib.sha256(dev.read_bytes()).hexdigest())
     if e4:
         config['encoder'] = 'dual_summary'
+    if args.scheme in ENDPOINTS:
+        config.update(endpoint_sampling=True, official_batch_size=args.eval_batch_size)
     if args.scheme in ABLATIONS:
         omit = args.scheme.removeprefix('no_')
         config.update(omit=omit, loss='reinforce' if omit == 'po' else 'po', adapters=omit != 'adapter',
@@ -74,6 +79,8 @@ def run(args, folder):
                    '--seed', args.seed, '--device', args.device, '--output', training]
             if e4:
                 cmd.extend(['--encoder', config['encoder']])
+            if args.scheme in ENDPOINTS:
+                cmd.append('--endpoint-sampling')
             if args.scheme in ABLATIONS:
                 cmd.extend(['--omit', config['omit']])
             if supervision != 'none':
@@ -98,7 +105,7 @@ def run(args, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('group', type=Path)
-    parser.add_argument('scheme', choices=[*map(str, SCHEMES), 'E4', *ABLATIONS])
+    parser.add_argument('scheme', choices=[*map(str, SCHEMES), 'E4', *ABLATIONS, *ENDPOINTS])
     parser.add_argument('--dev-data', type=Path)
     parser.add_argument('--aux-weight', type=float, default=1.)
     parser.add_argument('--aux-beta', type=float, default=.03)
@@ -106,7 +113,8 @@ def main():
     parser.add_argument('--epochs', type=int, default=200)
     parser.add_argument('--episodes', type=int, default=100_000)
     parser.add_argument('--batch-size', type=int, default=64)
-    parser.add_argument('--eval-batch-size', type=int, default=100)
+    parser.add_argument('--eval-batch-size', type=int, default=200,
+                        help='Instances per evaluation batch (WE-CA Bi-CVRP50 uses 200)')
     parser.add_argument('--device', default='cuda:0')
     args = parser.parse_args()
     if min(args.epochs, args.episodes, args.batch_size, args.eval_batch_size) < 1:

@@ -1,5 +1,6 @@
 """Objective conditioning for the WE-CA encoder and POMO decoder."""
 import sys
+from copy import deepcopy
 from pathlib import Path
 
 import torch
@@ -13,7 +14,7 @@ from MOCVRPModel import CVRPModel, FiLM, _get_encoding, multi_head_attention, re
 
 
 ENCODERS = ('original', 'dual_summary')
-DECODERS = ('original', 'history', 'dual', 'dual_history', 'dual_equal')
+DECODERS = ('original', 'history', 'dual', 'dual_history', 'dual_equal', 'anchor')
 HISTORY_DECODERS = ('history', 'dual_history', 'dual_equal')
 
 
@@ -108,6 +109,46 @@ def query_residual(input_dim, output_dim):
     return layers
 
 
+class AnchorLinear(nn.Module):
+    def __init__(self, projection):
+        super().__init__()
+        self.center = projection
+        self.distance = deepcopy(projection)
+        self.makespan = deepcopy(projection)
+
+    def select(self, distance_side, amount):
+        endpoint = self.distance if distance_side else self.makespan
+        if amount == 0 or amount == 1:
+            # Only the selected anchor participates in the optimizer update.
+            layer = self.center if amount == 0 else endpoint
+            self.effective = (layer.weight, layer.bias)
+        else:
+            weight = torch.lerp(self.center.weight, endpoint.weight, amount)
+            bias = (torch.lerp(self.center.bias, endpoint.bias, amount)
+                    if self.center.bias is not None else None)
+            self.effective = (weight, bias)
+
+    def forward(self, x):
+        return torch.nn.functional.linear(x, *self.effective)
+
+
+class AnchorModel(CVRPModel):
+    projections = ('Wq_last', 'Wk', 'Wv', 'multi_head_combine')
+
+    def __init__(self, encoder, **model_params):
+        super().__init__(**model_params)
+        self.encoder = ObjectiveEncoder(self.encoder, 'po', encoder)
+        for name in self.projections:
+            setattr(self.decoder, name, AnchorLinear(getattr(self.decoder, name)))
+
+    def pre_forward(self, reset_state, pref):
+        wd, wm = pref.tolist()
+        # For normalized preferences the endpoint weight is |wd-wm|, the rest is central.
+        for name in self.projections:
+            getattr(self.decoder, name).select(wd >= wm, abs(wd - wm))
+        super().pre_forward(reset_state, pref)
+
+
 class ObjectiveModel(CVRPModel):
     def __init__(self, decoder, encoder='original', **model_params):
         super().__init__(**model_params)
@@ -182,6 +223,8 @@ def make_model(variant, decoder='original', encoder='original', omit_adapter=Fal
     if decoder != 'original':
         if variant != 'po' or decoder not in DECODERS:
             raise ValueError(f'Unsupported {variant=} with {decoder=}')
+        if decoder == 'anchor':
+            return AnchorModel(encoder, **model_params)
         return ObjectiveModel(decoder, encoder, **model_params)
     model = CVRPModel(**model_params)
     if variant != 'boundary' and not omit_adapter:

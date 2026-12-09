@@ -8,9 +8,10 @@ sys.path.pop(0)
 
 
 class PreferenceSampler(PMOCOSampler):
-    def __init__(self, variant, seed=None):
+    def __init__(self, variant, seed=None, endpoint_sampling=False):
         super().__init__(seed)
         self.variant = variant
+        self.endpoint_slot = 0 if endpoint_sampling else None
 
     def sample(self, k):
         if self.variant == 'boundary':
@@ -27,6 +28,12 @@ class PreferenceSampler(PMOCOSampler):
             raise ValueError(f'Unknown preference sampler: {self.variant}')
         result = []
         for _ in range(k):
+            if self.endpoint_slot is not None:
+                slot = self.endpoint_slot
+                self.endpoint_slot = (slot + 1) % 6
+                if slot in (0, 3):  # D, interior, interior, M, interior, interior
+                    result.append(1. if slot == 0 else 0.)
+                    continue
             if self.draws % 2 == 0:
                 t = self._cover()  # Original eight-stratum coverage.
             elif self.regions:
@@ -40,3 +47,14 @@ class PreferenceSampler(PMOCOSampler):
             self.draws += 1
             result.append(float(t))
         return result
+
+    def state_dict(self):
+        state = super().state_dict()
+        if self.endpoint_slot is not None:
+            state['endpoint_slot'] = self.endpoint_slot
+        return state
+
+    def load_state_dict(self, state):
+        super().load_state_dict(state)
+        if self.endpoint_slot is not None:
+            self.endpoint_slot = state['endpoint_slot']

@@ -24,7 +24,7 @@ import train_mocvrp_n50 as official
 os.chdir(cwd)
 
 PO_DEFAULTS = dict(encoder='original', decoder='original', supervision='none', aux_weight=1., aux_beta=.03,
-                   omit='none')
+                   omit='none', endpoint_sampling=False)
 
 
 def rollout(model, env, pref, fork_steps=None):
@@ -84,7 +84,8 @@ class Trainer(CVRPTrainer):
             if args.seed is not None:
                 np.random.seed(args.seed % (2**32))
         else:
-            self.sampler = PreferenceSampler(self.variant, seed=args.seed)
+            self.sampler = PreferenceSampler(self.variant, seed=args.seed,
+                                            endpoint_sampling=self.po_options.get('endpoint_sampling', False))
         self.adaptive_sampling = self.variant == 'po' and self.sampler is not None
         self.optimizer = torch.optim.Adam(self.model.parameters(), **official.optimizer_params['optimizer'])
         self.scheduler = torch.optim.lr_scheduler.MultiStepLR(self.optimizer, **official.optimizer_params['scheduler'])
@@ -256,6 +257,8 @@ def main():
     parser.add_argument('variant', choices=('boundary', 'task', 'po'))
     parser.add_argument('--omit', choices=('none', 'po', 'adapter', 'sampling'),
                         help='Leave one component out of the original PO experiment')
+    parser.add_argument('--endpoint-sampling', action='store_true', default=None,
+                        help='E6: one pure D and one pure M batch per six training batches')
     parser.add_argument('--encoder', choices=ENCODERS, help='PO encoder (default: original)')
     parser.add_argument('--decoder', choices=DECODERS, help='PO decoder (default: original)')
     parser.add_argument('--supervision', choices=('none', 'replay', 'branch'),
@@ -288,6 +291,8 @@ def main():
         parser.error('encoder, decoder and auxiliary options are for the po variant')
     decoder, supervision = args.po_options['decoder'], args.po_options['supervision']
     omit = args.po_options['omit']
+    if args.po_options['endpoint_sampling'] and omit != 'none':
+        parser.error('--endpoint-sampling requires the full PO experiment')
     if omit != 'none' and (args.po_options['encoder'], decoder, supervision) != ('original', 'original', 'none'):
         parser.error('--omit removes one component from the original PO experiment')
     weight, beta = args.po_options['aux_weight'], args.po_options['aux_beta']
@@ -295,12 +300,17 @@ def main():
         parser.error('--aux-weight must be finite and nonnegative, --aux-beta finite and positive')
     if supervision == 'none' and (weight, beta) != (PO_DEFAULTS['aux_weight'], PO_DEFAULTS['aux_beta']):
         parser.error('select --supervision replay or branch when configuring the auxiliary loss')
-    run = [args.variant]
+    versions = []
+    if args.po_options['endpoint_sampling']:
+        versions.append('E6')
+    if decoder == 'anchor':
+        versions.append('E7')
+    run = ['+'.join(versions) if versions else args.variant]
     if omit != 'none':
         run.append(f'without_{omit}')
     if args.po_options['encoder'] != 'original':
         run.append(args.po_options['encoder'])
-    if decoder != 'original':
+    if decoder not in ('original', 'anchor'):
         run.append(decoder)
     if supervision != 'none':
         run.append(supervision)
