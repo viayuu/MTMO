@@ -100,6 +100,9 @@ def render(group, e4=False, ablation=False, endpoints=False):
         plans = ABLATIONS
     if endpoints:
         plans = ENDPOINTS
+        if (group / 'E6+E9').is_dir():
+            plans = {**plans, 'E6+E9': ('端点直接训练＋目标取舍评分头', None)}
+            plans = {key: value for key, value in plans.items() if (group / key).is_dir()}
     main_loss_only = ablation or endpoints
     for plan, (name, method) in plans.items():
         label = f'{plan} · {name}'
@@ -197,13 +200,13 @@ def render(group, e4=False, ablation=False, endpoints=False):
     if ablation:
         title = '实验三逐项消融'
     if endpoints:
-        title = 'E6 与 E6+E7'
+        title = ' 与 '.join(plans)
     lines = [f'# WE-CA Bi-CVRP50 {title}', '',
              f'更新于 {datetime.now().astimezone().isoformat(timespec="minutes")}，已取得 {phases}/{len(plans)} 份正式测试结果。', '']
     if ablation:
         lines += ['完整实验三使用 PO、三个 Adapter 和分层／自适应偏好采样。每组仅移除表中一项，均从头训练。', '']
     if endpoints:
-        lines += ['两组均从头训练。每 6 批中纯 D、纯 M 各占 1 批，另外 4 批沿用分层／自适应采样。E7 为按偏好组合解码参数的版本。', '']
+        lines += ['各组均从头训练。每 6 批中纯 D、纯 M 各占 1 批，另外 4 批沿用分层／自适应采样。', '']
     lines += table('训练进度', ['方案', '当前阶段', 'GPU', '训练损失' if main_loss_only else '辅助权重 / β', '已保存轮次', '已记录训练题数'], progress)
     if signals:
         columns = (['损失类型', '主损失', '主梯度范数'] if main_loss_only else
@@ -223,9 +226,11 @@ def render(group, e4=False, ablation=False, endpoints=False):
     if comparison:
         lines += table('同题差值与区间', ['方案', '增强', 'ΔHV 对实验三 ↑', 'ΔD 对实验三 ↓', 'ΔM 对实验三 ↓', 'ΔD 对 POMO50 ↓'], comparison)
         lines += ['差值按本方案减对照计算。括号内为 200 个逐题差均值的 95% 配对 t 区间。每个方案只有一个训练种子，区间反映试题间变动，多组比较未作校正。', '']
-    if endpoint_reports.keys() == ENDPOINTS.keys():
-        rows = [[aug, *paired_changes(endpoint_reports['E6+E7'], endpoint_reports['E6'], aug)] for aug in ('1x', '8x')]
-        lines += table('E6+E7 减 E6 的同题差值与 95% 配对区间', ['增强', 'ΔHV ↑', 'ΔD ↓', 'ΔM ↓'], rows)
+    for name, report in endpoint_reports.items():
+        if name == 'E6' or 'E6' not in endpoint_reports:
+            continue
+        rows = [[aug, *paired_changes(report, endpoint_reports['E6'], aug)] for aug in ('1x', '8x')]
+        lines += table(f'{name} 减 E6 的同题差值与 95% 配对区间', ['增强', 'ΔHV ↑', 'ΔD ↓', 'ΔM ↓'], rows)
     return '\n'.join(lines)
 
 
@@ -235,7 +240,7 @@ if __name__ == '__main__':
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--e4', action='store_true', help='Report the standalone E4 run')
     modes.add_argument('--ablation', action='store_true', help='Report all three leave-one-out runs')
-    modes.add_argument('--endpoints', action='store_true', help='Report the E6 and E6+E7 runs')
+    modes.add_argument('--endpoints', action='store_true', help='Report E6 and its architecture variants')
     args = parser.parse_args()
     group = args.group.resolve()
     content = render(group, args.e4, args.ablation, args.endpoints)

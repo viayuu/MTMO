@@ -43,10 +43,19 @@ def rollout(model, env, pref, fork_steps=None):
     return -reward, log_prob
 
 
-def preference_loss(cost, log_prob):
+def preference_loss(cost, log_prob, *, objectives=None, stats=None):
     # The previous PMOCO-PO objective: every strict pair, with the full P x P denominator.
     wins = cost[:, :, None] < cost[:, None, :]
-    delta = log_prob[:, :, None] - log_prob[:, None, :]
+    delta = log_prob.unsqueeze(2) - log_prob.unsqueeze(1)
+    if objectives is not None:
+        d, m = (objectives.unsqueeze(2) - objectives.unsqueeze(1)).unbind(-1)
+        conflict = ((d > 1e-5) & (m < -1e-5)) | ((d < -1e-5) & (m > 1e-5))
+        # Same route scores, with or without gradients to the two residual heads.
+        full, trunk_only = delta.unbind(-1)
+        delta = torch.where(conflict, full, trunk_only)
+        if stats is not None:
+            stats['strict_pairs'] = wins.sum()
+            stats['conflict_pairs'] = (conflict & wins).sum()
     return -(wins * F.logsigmoid(0.03 * delta)).mean()
 
 
@@ -133,7 +142,8 @@ class Trainer(CVRPTrainer):
         costs, log_prob = rollout(self.model, self.env, pref, fork_steps)
         weighted = (costs * pref).sum(dim=-1)
         if self.variant == 'po' and self.omit != 'po':
-            loss = preference_loss(weighted, log_prob)
+            objectives = costs if self.po_options['decoder'] == 'conflict' else None
+            loss = preference_loss(weighted, log_prob, objectives=objectives, stats=stats)
         else:
             reward = -weighted
             loss = -((reward - reward.mean(dim=1, keepdim=True)) * log_prob).mean()
@@ -305,12 +315,14 @@ def main():
         versions.append('E6')
     if decoder == 'anchor':
         versions.append('E7')
+    if decoder == 'conflict':
+        versions.append('E9')
     run = ['+'.join(versions) if versions else args.variant]
     if omit != 'none':
         run.append(f'without_{omit}')
     if args.po_options['encoder'] != 'original':
         run.append(args.po_options['encoder'])
-    if decoder not in ('original', 'anchor'):
+    if decoder not in ('original', 'anchor', 'conflict'):
         run.append(decoder)
     if supervision != 'none':
         run.append(supervision)

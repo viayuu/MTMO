@@ -17,7 +17,7 @@ SCHEMES = {
     5: ('dual_history', 'branch'),
 }
 ABLATIONS = ('no_po', 'no_adapter', 'no_sampling')
-ENDPOINTS = ('E6', 'E6+E7')
+ENDPOINTS = {'E6': 'original', 'E6+E7': 'anchor', 'E6+E9': 'conflict'}
 
 
 def write_json(path, document):
@@ -30,9 +30,7 @@ def run(args, folder):
     dev = (args.dev_data or args.group / 'dev64.pt').resolve()
     training = folder / 'training'
     e4 = args.scheme == 'E4'
-    decoder, supervision = SCHEMES.get(args.scheme, ('original', 'none'))
-    if args.scheme == 'E6+E7':
-        decoder = 'anchor'
+    decoder, supervision = SCHEMES.get(args.scheme, (ENDPOINTS.get(args.scheme, 'original'), 'none'))
     config = dict(scheme=args.scheme, decoder=decoder, supervision=supervision, seed=args.seed,
                   epochs=args.epochs, episodes=args.episodes, batch_size=args.batch_size,
                   dev_sha256=hashlib.sha256(dev.read_bytes()).hexdigest())

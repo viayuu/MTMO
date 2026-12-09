@@ -101,3 +101,9 @@ python report_objective_runs.py "$GROUP" --ablation
 | E7 | 按偏好在纯 D、等权折中、纯 M 三套同初值的 decoder 投影之间线性插值，每步执行一次 WE-CA attention | `--decoder anchor` |
 
 正式运行名是 `E6` 和 `E6+E7`。在本目录运行 `python run_objective_slot.py GROUP E6` 及 `python run_objective_slot.py GROUP E6+E7`。每组只从自身的检查点恢复。开发集沿用 64 题和 21 个偏好。最终测试遵循作者的 Bi-CVRP50 配置，每个偏好一次送入全部 200 题，遍历 101 个偏好，分别报告 1× 和 8×。
+
+## E6+E9
+
+在本目录运行 `python run_objective_slot.py GROUP E6+E9`。E9 在原指针上加入两个 16 维动作评分头，共增加 8,192 个参数。按偏好加权的分数修正在初始化时为零。主干按 E6 原 PO 从全部严格胜负对学习；仅当 D、M 的排序相反且两项绝对差均超过 1e-5 时，该对也给评分头梯度。训练沿同一批采样路线计算一次损失，推理直接使用完整分数。训练日志里的 `strict_pairs` 和 `conflict_pairs` 分别记录每个窗口的有效比较数和其中的明确取舍对数。
+
+正式预算、偏好采样和开发集／官方评测与 E6 相同。用 `python report_objective_runs.py GROUP --endpoints` 查看进度；若组内也有 E6 的正式结果，报告会列出 E6+E9 相对 E6 的逐题差值与配对区间。[设计与开发集诊断](idea-stage/BICVRP50_E9_OBJECTIVE_CONFLICT.md)

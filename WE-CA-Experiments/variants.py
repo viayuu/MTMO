@@ -14,7 +14,7 @@ from MOCVRPModel import CVRPModel, FiLM, _get_encoding, multi_head_attention, re
 
 
 ENCODERS = ('original', 'dual_summary')
-DECODERS = ('original', 'history', 'dual', 'dual_history', 'dual_equal', 'anchor')
+DECODERS = ('original', 'history', 'dual', 'dual_history', 'dual_equal', 'anchor', 'conflict')
 HISTORY_DECODERS = ('history', 'dual_history', 'dual_equal')
 
 
@@ -159,6 +159,12 @@ class ObjectiveModel(CVRPModel):
         if decoder == 'history':
             self.history_query = nn.Linear(2, out_dim, bias=False)
             nn.init.zeros_(self.history_query.weight)
+        elif decoder == 'conflict':
+            dim = self.decoder.multi_head_combine.out_features
+            self.conflict_queries = nn.ModuleList(nn.Linear(dim, 16, bias=False) for _ in range(2))
+            self.conflict_keys = nn.ModuleList(nn.Linear(dim, 16, bias=False) for _ in range(2))
+            for key in self.conflict_keys:
+                nn.init.zeros_(key.weight)
         else:
             self.distance_query = query_residual(in_dim, out_dim)
             self.makespan_query = query_residual(in_dim + (2 if decoder in HISTORY_DECODERS else 0), out_dim)
@@ -167,8 +173,12 @@ class ObjectiveModel(CVRPModel):
         super().pre_forward(reset_state, pref)
         # One weight vector per rollout. Decide which attention to run only once.
         self.weights = (0.5, 0.5) if self.decoder_mode == 'dual_equal' else pref.tolist()
+        if self.decoder_mode == 'conflict':
+            nodes = self.encoded_nodes[:, :-1].detach()  # includes depot, excludes preference token
+            self.active_heads = [(w, query, key(nodes).transpose(1, 2))
+                                 for w, query, key in zip(self.weights, self.conflict_queries, self.conflict_keys) if w]
 
-    def probabilities(self, state, last):
+    def probabilities(self, state, last, split_grad=False):
         decoder = self.decoder
         x = torch.cat((last, state.load[:, :, None]), dim=-1)
         base = decoder.Wq_last(x)
@@ -182,6 +192,8 @@ class ObjectiveModel(CVRPModel):
             history = torch.stack((state.current_route_length, state.longest_closed_route), dim=-1)
         if self.decoder_mode == 'history':
             context = read(base + self.history_query(history))
+        elif self.decoder_mode == 'conflict':
+            context = read(base)
         else:
             wd, wm = self.weights
             if wd:
@@ -191,21 +203,41 @@ class ObjectiveModel(CVRPModel):
                 m_context = read(base + self.makespan_query(m_input))
                 context = torch.lerp(context, m_context, wm) if wd else m_context
 
-        score = torch.matmul(decoder.multi_head_combine(context), decoder.single_head_key)
+        context = decoder.multi_head_combine(context)
+        score = torch.matmul(context, decoder.single_head_key)
         scaled = score / self.model_params['sqrt_embedding_dim']
-        logits = self.model_params['logit_clipping'] * scaled.tanh()
-        return (logits + state.ninf_mask).softmax(dim=-1)
+
+        def distribution(score):
+            logits = self.model_params['logit_clipping'] * score.tanh()
+            return (logits + state.ninf_mask).softmax(dim=-1)
+
+        if self.decoder_mode == 'conflict':
+            residual = sum(w * (query(context.detach()) @ keys) / keys.size(1)**0.5
+                           for w, query, keys in self.active_heads)
+            if split_grad:
+                # Same policy and sampled action; only the residual's gradient differs.
+                return distribution(scaled + residual), distribution(scaled + residual.detach())
+            scaled = scaled + residual
+        return distribution(scaled)
 
     def forward(self, state):
+        split_grad = self.training and self.decoder_mode == 'conflict'
         if state.selected_count < 2:
-            return super().forward(state)
-        probs = action_probs(self, state)
+            selected, prob = super().forward(state)
+            return selected, prob.unsqueeze(-1).expand(*prob.shape, 2) if split_grad else prob
+        last = _get_encoding(self.encoded_nodes, state.current_node)
+        probs = self.probabilities(state, last, split_grad=split_grad)
+        if split_grad:
+            probs, trunk_probs = probs
         if self.training or self.model_params['eval_type'] == 'softmax':
             while True:
                 with torch.no_grad():
                     selected = probs.flatten(0, 1).multinomial(1).view_as(state.current_node)
                 prob = probs[state.BATCH_IDX, state.POMO_IDX, selected]
                 if (prob != 0).all():
+                    if split_grad:
+                        trunk_prob = trunk_probs[state.BATCH_IDX, state.POMO_IDX, selected]
+                        prob = torch.stack((prob, trunk_prob), dim=-1)
                     return selected, prob
         return probs.argmax(dim=-1), None
 
