@@ -14,8 +14,8 @@ class TSPModel(nn.Module):
         self.encoded_nodes = None
         # shape: (batch, problem, EMBEDDING_DIM)
 
-    def pre_forward(self, reset_state, pref):
-        self.encoded_nodes = self.encoder(reset_state.problems, pref)
+    def pre_forward(self, reset_state, pref, task=None):
+        self.encoded_nodes = self.encoder(reset_state.problems, pref, task)
         # shape: (batch, problem, EMBEDDING_DIM)
         self.decoder.set_kv(self.encoded_nodes)
 
@@ -89,14 +89,21 @@ class TSP_Encoder(nn.Module):
         embedding_dim = self.model_params['embedding_dim']
         encoder_layer_num = self.model_params['encoder_layer_num']
 
-        self.embedding_pref = nn.Linear(2, embedding_dim)
+        self.embedding_pref = nn.ModuleList([nn.Linear(2, embedding_dim) for _ in range(3)])
         self.embedding = nn.Linear(4, embedding_dim)
         self.layers = nn.ModuleList([EncoderLayer(**model_params) for _ in range(encoder_layer_num)])
 
-    def forward(self, data, pref):
+    def forward(self, data, pref, task=None):
         # data.shape: (batch, problem, 2)
 
-        embedded_pref = self.embedding_pref(pref)[None, None, :].repeat(data.shape[0], 1, 1)
+        if task is None:  # evaluation supplies only the preference
+            if pref[1] == 0:
+                task = 0  # A
+            elif pref[0] == 0:
+                task = 1  # B
+            else:
+                task = 2  # AB
+        embedded_pref = self.embedding_pref[task](pref)[None, None, :].repeat(data.shape[0], 1, 1)
 
         embedded_input = self.embedding(data)
         # shape: (batch, problem, embedding)

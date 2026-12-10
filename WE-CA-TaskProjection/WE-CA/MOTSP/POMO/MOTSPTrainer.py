@@ -148,14 +148,19 @@ class TSPTrainer:
         self.env.load_problems(batch_size)
 
 
-        alpha = 1
-        pref = np.random.dirichlet((alpha, alpha), None)
+        task = np.random.randint(3)  # one task per batch: A, B, or AB
+        if task == 0:
+            pref = (1., 0.)
+        elif task == 1:
+            pref = (0., 1.)
+        else:
+            pref = np.random.dirichlet((1, 1))
         pref = torch.tensor(pref).float()
 
 
         reset_state, _, _ = self.env.reset()
 
-        self.model.pre_forward(reset_state, pref)
+        self.model.pre_forward(reset_state, pref, task)
         
         prob_list = torch.zeros(size=(batch_size, self.env.pomo_size, 0))
       
