@@ -2,7 +2,7 @@
 # Machine Environment Config
 DEBUG_MODE = False
 USE_CUDA = not DEBUG_MODE
-CUDA_DEVICE_NUM = 1
+CUDA_DEVICE_NUM = 0
 
 ##########################################################################################
 # Path Config

@@ -148,7 +148,7 @@ class TSPTrainer:
         self.env.load_problems(batch_size)
 
 
-        alpha = 1
+        alpha = 0.5
         pref = np.random.dirichlet((alpha, alpha), None)
         pref = torch.tensor(pref).float()
 

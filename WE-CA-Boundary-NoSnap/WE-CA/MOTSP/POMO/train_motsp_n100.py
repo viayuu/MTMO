@@ -2,7 +2,7 @@
 # Machine Environment Config
 DEBUG_MODE = False
 USE_CUDA = not DEBUG_MODE
-CUDA_DEVICE_NUM = 4
+CUDA_DEVICE_NUM = 0
 
 ##########################################################################################
 # Path Config
@@ -45,7 +45,7 @@ optimizer_params = {
         'weight_decay': 1e-6
     },
     'scheduler': {
-        'milestones': [180,],
+        'milestones': [130,],
         'gamma': 0.1
     }
 }
@@ -54,7 +54,7 @@ trainer_params = {
     'use_cuda': USE_CUDA,
     'cuda_device_num': CUDA_DEVICE_NUM,
     'dec_method': 'WS',
-    'epochs': 200,
+    'epochs': 150,
     'train_episodes': 100 * 1000,
     'train_batch_size': 64,
     'logging': {
