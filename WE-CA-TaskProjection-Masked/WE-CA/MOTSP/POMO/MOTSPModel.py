@@ -94,7 +94,7 @@ class TSP_Encoder(nn.Module):
         self.layers = nn.ModuleList([EncoderLayer(**model_params) for _ in range(encoder_layer_num)])
 
     def forward(self, data, pref, task=None):
-        # data.shape: (batch, problem, 2)
+        # data.shape: (batch, problem, 4), ordered as (x_A, y_A, x_B, y_B)
 
         if task is None:  # evaluation supplies only the preference
             if pref[1] == 0:
@@ -105,6 +105,10 @@ class TSP_Encoder(nn.Module):
                 task = 2  # AB
         embedded_pref = self.embedding_pref[task](pref)[None, None, :].repeat(data.shape[0], 1, 1)
 
+        if task in (0, 1):
+            data = data.clone()  # Keep the environment's coordinates for scoring both objectives.
+            hidden_coords = slice(2, 4) if task == 0 else slice(0, 2)
+            data[..., hidden_coords] = 0
         embedded_input = self.embedding(data)
         # shape: (batch, problem, embedding)
 
