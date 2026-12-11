@@ -1,6 +1,7 @@
 # Local upstream checkouts and downloaded assets
 /.upstream-git/
 /.upstream-cache/
+/.aris/verify-papers/
 /downloads/logs/
 /downloads/mtpomo_paper/validation_data_n100/
 /Routing-MVMoE/data/
@@ -18,6 +19,7 @@
 /MTPOMO-*/results/
 /PMOCO/**/POMO/result/
 /PMOCO-PO/**/POMO/result/
+/POMO/**/result/
 /PMSA/**/POMO/result/
 /WE-CA/**/POMO*/result/
 /WE-CA-*/**/POMO*/result/
